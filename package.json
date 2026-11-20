@@ -51,6 +51,6 @@
     "url": "git+https://github.com/SkitterByte/skittership.git"
   },
   "devDependencies": {
-    "@skitterbyte/skitterspec-github": "^1.3.0"
+    "@skitterbyte/skitterspec-github": "^2.18.0"
   }
 }

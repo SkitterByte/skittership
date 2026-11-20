@@ -5,7 +5,7 @@ stack + host dev servers + a front-door proxy per in-progress spec).
 Provisioning is folded into `/spec-start`, teardown into `/spec-complete` ·
 `/spec-cancel`, traffic diversion is `/spec-connect`, and reading a spec's diff
 is `/spec-diff`; the `skitterspec spec-env
-<up|bootstrap|nospec|main|down|prune|dev|connect|integrate|hotfix|live|review|stage|status|resolve>` CLI is
+<up|bootstrap|nospec|main|project|down|prune|dev|connect|integrate|disposition|handoff|hotfix|live|review|stage|checks|status|resolve|resume|base>` CLI is
 the engine beneath them.
 
 **Once this file is present, isolation is the default policy:** `/spec-start` gives
@@ -65,9 +65,23 @@ through to a documented conservative default; see the field notes below.
   // Not to be confused with `seedFiles.mode`, which is "symlink" | "copy".
   "mode": "worktree",
 
+  // What this project is called and which group it belongs to.
+  "project": {
+    "name": "",               // heads every generated page — reviews, the
+                              // served index, the epic page, the ta-da page.
+                              // Empty: the primary checkout's folder name. Read
+                              // before the superseded `review.projectName`.
+    "category": ""            // a free label — "work", "personal", a client.
+                              // `skitterspec tada` run here reports only the
+                              // projects with the same category (compared
+                              // case-insensitively); empty here reports all.
+  },
+
   "worktree": {
     "root": "../{repo}-wt",   // dir that holds all spec worktrees; sibling of
                               // the primary checkout, never nested inside it.
+                              // Resolved against the REPO root, even for a
+                              // project in a subfolder of its repo (below).
     "folderPattern": "{slug}" // per-spec worktree dir name.
   },
 
@@ -141,12 +155,16 @@ through to a documented conservative default; see the field notes below.
   // typechecks, builds and tests work immediately instead of failing on a
   // missing node_modules. An array, run in order, stopping at the first that
   // exits non-zero; [] = none. Each string is a shell command; {slug}/{branch}/{worktreePath}/{projectName}/{portOffset}
-  // expand (the cwd is already the worktree, so {worktreePath} is usually
+  // expand (the cwd is already the worktree — the project folder inside it, for a
+  // project in a subfolder of its repo — so {worktreePath} is usually
   // redundant). Example: ["pnpm install --frozen-lockfile"].
   // An entry may also be { "run": "<cmd>", "when": ["<glob>", ...] }. `when` is
   // IGNORED here — a fresh worktree always runs every setup step — and exists
   // so `afterLand` can re-run that step after a land that changes its inputs
-  // (`{ "setup": true }`, below).
+  // (`{ "setup": true }`, below), and so `live take` warns to restart the dev
+  // server when a branch changes one of those files. Name your stack's
+  // manifests here, e.g. { "run": "dotnet restore", "when": ["**/*.csproj",
+  // "Directory.Packages.props"] } — the npm/pnpm/yarn files always count.
   "setup": [],
 
   // Commands to run in the PRIMARY checkout after a land — the counterpart of
@@ -184,10 +202,13 @@ through to a documented conservative default; see the field notes below.
   //   The changed files are what the land brings into the base branch:
   //   `base...branch` for `integrate` (read before the rebase, so it is the
   //   branch's own changes), and the carried fix commits — minus the release's
-  //   version commit — for `hotfix land`.
+  //   version commit — for `hotfix land`. A PR-mode finish (the host has
+  //   merged) reads `base...<remote>/<base>`: what the primary checkout's base
+  //   gains by catching up, since the landed branch's own range is empty.
   //   When that cannot be known, the conditional entries RUN. That is the
   //   "already landed" plan (the land happened elsewhere, so its range is not
-  //   here) and any diff git would not answer. A redundant generate costs
+  //   here), a PR-mode finish whose base was already caught up by hand, and
+  //   any diff git would not answer. A redundant generate costs
   //   seconds; a skipped one leaves the base red with nothing pointing at why.
   //   A land that changed no files is known, not unknown, and skips them.
   // The plan says why for every entry: a matched one ends in
@@ -211,6 +232,14 @@ through to a documented conservative default; see the field notes below.
   // relies on {slug}-style tokens is a poor one to reuse.
   "afterLand": [],
 
+  // The project's own end-of-spec checks. `/spec-complete` runs them with
+  // `spec-env checks <spec>` in the spec's worktree once the suite is green,
+  // before it lands, and relays each one's output in its report. Shell strings,
+  // run as written. ADVISORY: a non-zero exit is reported as `failed` and makes
+  // the run ⚠️ — it never stops the land. A non-string entry is dropped.
+  //   "complete": { "checks": ["node scripts/docs-freshness.js impact"] }
+  "complete": { "checks": [] },
+
   // Host dev servers `spec-env dev up <spec>` starts on the spec's port block
   // (for apps that run via `pnpm dev` on the host, not inside the Docker stack).
   // An array so UI + API (or more) are supervised independently; [] = none.
@@ -224,6 +253,13 @@ through to a documented conservative default; see the field notes below.
   //              {portVar}/{port} expand here too. Omit for no health gate.
   //   frontPort  optional canonical origin this process fronts (e.g. 3000 for the
   //              UI, 8080 for the API) — used by the proxy to route to it.
+  //   reload     "hot" (default) or "restart". `live take` probes a hot entry's
+  //              frontPort and refuses when nothing answers. A "restart" entry —
+  //              an API run from Visual Studio or Rider — is never probed: take
+  //              and release name it to restart instead. An unrecognised value
+  //              reads as "hot". e.g. { "name": "api", "command": "dotnet run",
+  //              "portVar": "ASPNETCORE_HTTP_PORTS", "frontPort": 5000,
+  //              "reload": "restart" }
   "dev": [],
 
   // Front-door proxy for `spec-env connect <spec>` — a small bundled Node
@@ -284,22 +320,107 @@ through to a documented conservative default; see the field notes below.
   // Integration base branch — the branch specs fork from and land back onto
   // (used by the teardown "merged?" guard and, later, the integrate step).
   // Empty = auto-detect: origin/HEAD → main → master. Set it when your default
-  // branch isn't discoverable (e.g. no remote) or differs (trunk, develop).
+  // branch isn't discoverable (e.g. no remote) or differs (trunk, develop, a
+  // release-candidate branch). An explicit value always wins — it is the pin.
   "baseBranch": "",
+
+  // A base that ROLLS: a glob over the remote's branch names (e.g. "20??/Q?")
+  // for teams that work off a release candidate versioned per release. The
+  // base is the NEWEST match by commit date, so cutting the next rc is all it
+  // takes to move every spec onto it — no config edit per release, no message
+  // to the team. Precedence: baseBranch (pin) → this pattern → origin/HEAD →
+  // main → master.
+  //   - Matched against `refs/remotes/<land.remote>/*`, never the network:
+  //     `spec-env up`, `integrate` and `spec-env base` fetch first; everything
+  //     else reads what the last fetch saw.
+  //   - git's glob does not cross "/": "rc/*" matches rc/2026-11 but not
+  //     rc/a/b. Spell each segment ("20??/Q?").
+  //   - No match REFUSES, naming `spec-env base` — it never falls back to
+  //     origin/HEAD UNASKED, because zero matches usually means "not
+  //     fetched", and the default branch is exactly where a rolling base must
+  //     not land by accident. Between rcs (one merged, the next not cut) the
+  //     refusal OFFERS `baseBranchFallback` below; accepting it pins that
+  //     branch locally until a match appears, for every command at once.
+  //   - Newest-by-date is only right when one rc is live at a time (the next
+  //     is cut after the last merges). If your rcs overlap, pin `baseBranch`.
+  //   - A spec that outlived a roll lands on the new rc; the integrate plan
+  //     says `retarget:  forked from <old> · landing onto <new>`, and switches
+  //     a primary checkout still on the old rc before the fast-forward.
+  // A pattern holding whitespace or ".." is dropped (treated as unset).
+  // `spec-env base` lists the matches, the base, and specs on an older one.
+  "baseBranchPattern": "",
+
+  // The branch OFFERED as the base while `baseBranchPattern` matches nothing —
+  // the gap between one rc merging and the next being cut. Empty = the
+  // remote's default branch (`<land.remote>/HEAD`). It is never used unasked:
+  // the refusal offers it, and accepting (`spec-env base --use-fallback`)
+  // writes a local, gitignored pin in `.spec-env/base-pin.json` that clears
+  // itself the moment a branch matches again. Name a branch here when you
+  // release from something other than the default (a test branch). A value
+  // that names no branch, or neither resolving, means no offer — a plain
+  // refusal, because a guessed base is worse. Ignored without a pattern.
+  "baseBranchFallback": "",
+
+  // How a finished branch reaches the base branch.
+  //   strategy: "ff" (default) — trunk-based: rebase + local `merge --ff-only`,
+  //             exactly as always; nothing below applies.
+  //             "pr" — the branch is pushed and a pull request carries it; the
+  //             base branch moves only when the host merges. `spec-env
+  //             integrate` then plans a rebase onto <remote>/<base> and a
+  //             consent-gated push (`--push` consents; already-pushed-at-HEAD
+  //             counts as consent; otherwise the plan holds), and a landed
+  //             branch prints the finish — base catch-up plus the deferred
+  //             `afterLand`. `--strategy ff|pr` on integrate overrides this per
+  //             invocation; an unrecognised config value falls back to "ff".
+  //   remote:   where the branch is pushed. Default "origin".
+  //   draft:    mid-spec PRs open as drafts (a draft cannot be merged, so
+  //             nothing downstream can close a ticket early); /spec-complete is
+  //             what flips the PR to ready. Default true.
+  //   specDocs: where a SPEC DOCUMENT lands. "trunk" keeps the authoring land
+  //             — needs direct push for docs under "pr". "branch" has the spec
+  //             ride its feature branch and land with the work; the backlog is
+  //             then found via the tracker listing, and the authoring worktree
+  //             stays (it is the document's only copy). Default "trunk" —
+  //             unless a ticketing provider is configured (its config file in
+  //             specs/.core/) and this key is unset, under either strategy:
+  //             then "branch", because the tracker already is the backlog.
+  //             Setting the key, to either value, always wins.
+  // The merged-check and PR commands need the host's CLI — `gh` on github.com,
+  // `az` on dev.azure.com — detected from the remote URL, never configured. An
+  // unknown host (Enterprise/Server domains included) degrades to the ancestry
+  // test plus generic printed commands, and every failed lookup is a
+  // cannot-tell: teardown then HOLDS the worktree rather than guessing.
+  "land": {
+    "strategy": "ff",
+    "remote": "origin",
+    "draft": true,
+    "specDocs": "trunk"
+  },
 
   // Teardown safety. --force overrides both. refuseTeardownIfUnpushed only
   // blocks when the commits are ALSO unmerged into the base branch — a branch
   // already landed on base tears down (and its branch is deleted) without
   // --force, even with no remote.
+  //
+  // `projectBoundary` (default true): a session works on the project it was
+  // started in. The project-guard hook refuses a write, a git change or a
+  // skitterspec lifecycle command aimed at ANOTHER skitterspec project (a
+  // checkout with specs/.core/); reads and every other program pass. The user
+  // lifts it for one session with /allow-project <name>; false turns it off
+  // for this project. Its sibling `mainIsLandingZone` is the main guard's switch.
   "guards": {
     "refuseTeardownIfDirty": true,
-    "refuseTeardownIfUnpushed": true
+    "refuseTeardownIfUnpushed": true,
+    "projectBoundary": true
   },
 
   // What teardown cleans up beyond this machine. Nothing publishes a spec
-  // branch for you, so a remote copy exists only because you pushed it by hand —
-  // and without this a completed spec leaves that merged branch on the remote
-  // forever. `deleteRemoteBranch`:
+  // branch unasked — a remote copy exists because you pushed it by hand, or
+  // because a PR-mode land pushed it behind the consent gate — and without this
+  // a completed spec leaves that merged branch on the remote forever. (Hosts
+  // that auto-delete the branch on merge make the planned delete an
+  // already-gone no-op, reported as such, never as a failure.)
+  // `deleteRemoteBranch`:
   //   "prompt"  (default) — plan `git push <remote> --delete <branch>` in its own
   //             "confirm with the user first" section; /spec-complete and
   //             /spec-cancel ask before running it.
@@ -320,8 +441,34 @@ through to a documented conservative default; see the field notes below.
   // `migrations` is a list of globs (`**`, `*`, `?`) marking migration files; a
   // branch that changes any of them is treated as STATEFUL and `live take`
   // refuses it (code-only v1 — use `/spec-connect` for those). Default: none.
+  // Nothing is detected for you: an EF Core project wants
+  // ["**/Migrations/**"], so a spec adding a migration is refused rather than
+  // applied to the shared dev database.
+  // A branch changing a manifest a `setup` entry's `when` names (or an npm
+  // lockfile) is let through with a "restart your dev server" warning.
+  // Under `land.strategy: "pr"` take fetches and rebases onto
+  // `<land.remote>/<base>`, since local base moves only when you pull; a
+  // failed fetch falls back to local base and says so.
+  //
+  // `afterSwitch` is `afterLand`'s grammar — a string, `{ "run", "when" }`, or
+  // `{ "setup": true }` — run in the PRIMARY checkout after `live take` checks
+  // the branch out, and again after `live release` switches back. Both decide
+  // `when` against the same files (what the branch changes from base), since
+  // release reverts what take brought in. Unlike `afterLand` the ENGINE runs
+  // these, because `/spec-live` and the page's live action have no caller turn
+  // to run anything after them: output is captured, the first failure stops the
+  // list with the tail of its output, and the switch is never undone.
+  // A separate list, not `afterLand`, because `afterLand` may hold a data
+  // migration, which must never run for a branch that has not landed:
+  //
+  //   "afterSwitch": [{ "setup": true }]
+  //
+  // [] (or absent) = none, and take and release print what they always did. It
+  // does not replace the "restart your dev server" warning — an install is not
+  // a restart.
   "live": {
-    "migrations": []
+    "migrations": [],
+    "afterSwitch": []
   },
 
   // Hotfix landing (`spec-env hotfix land` / `/spec-complete` on a Type: Hotfix
@@ -358,11 +505,36 @@ through to a documented conservative default; see the field notes below.
   // `hotfix land --push`; without it the land holds before the carry. The
   // worktree stays until `spec-env hotfix finish`. Default: built-in patch tag,
   // carry to main, no targets.
+  //
+  // `releaseBranch` makes hotfixes BRANCH-BASED, for a team whose release line
+  // is a branch rather than a tag. Worked example — an rc flow:
+  //   master   takes only rc merges and hotfixes; prod is whatever it holds
+  //   2026/Q4  the current release candidate (`baseBranchPattern: "20??/Q?"`)
+  //   Test/Demo/Live  env branches that take merges from master — OUT OF SCOPE:
+  //            merging master into them stays your pipeline's job
+  // With `"releaseBranch": "master"`, `spec-env up hotfix-<name> --docs` fetches
+  // and forks from origin/master's head and prints the header to record —
+  // `> **Base version:** master@<sha>`. `hotfix land` then rebases onto
+  // origin/master and lands ON it by `land.strategy` (`--strategy` overrides):
+  // "ff" pushes the hotfix onto master; "pr" opens a READY pull request and
+  // holds until the host merges it. The fix is then carried to the resolved base
+  // (the newest rc) — directly under "ff", through a `carry/<slug>` branch and
+  // its own ready PR under "pr". `hotfix finish` tears down once both are
+  // confirmed. Empty (the default) = the tag flow above, unchanged; a hotfix
+  // keeps landing the way its own `Base version` says it was cut.
+  //
+  // `tag` (default true) keeps the release tag on a branch-based hotfix, bumped
+  // from the newest tag the release branch has; false is for a team whose deploy
+  // is driven by the env-branch merge rather than a tag. Under "pr",
+  // `releaseWith` refuses — a squash or rebase merge leaves its tag on a commit
+  // the release branch never has — so use the built-in tag there.
   "hotfix": {
     "releaseWith": "",
     "bump": "patch",
     "cherryPickMain": true,
-    "targets": []
+    "targets": [],
+    "releaseBranch": "",
+    "tag": true
   },
 
   // Reading a spec's diff (`spec-env review`, `/spec-diff`).
@@ -376,6 +548,12 @@ through to a documented conservative default; see the field notes below.
   //   "local"  — you are at the machine holding the page; it binds 127.0.0.1.
   //   "remote" — you are not; it binds every interface so the page opens.
   //   "detect" — work it out (the default); cannot-tell binds 127.0.0.1.
+  // SKITTERSPEC_READER=local|remote in the environment outranks this key: a
+  // wrapper that runs the engine on another machine (a VM's `prlctl exec`)
+  // speaks for that machine alone. A reader on another machine — this key or
+  // that variable set to "remote", ssh, or a Windows session with no desktop
+  // (no SESSIONNAME: `prlctl exec`, sshd, a scheduled task) — gets no `local` tier while
+  // `network` has a URL, since 127.0.0.1 is the engine's machine.
   // An explicit "local"/"remote" is BELIEVED WITHOUT SNIFFING: you know where
   // you are reading, and no signal outranks being told. Detection is only the
   // default, and it has three outcomes rather than two — local, remote, and
@@ -426,14 +604,13 @@ through to a documented conservative default; see the field notes below.
   // It replaced `serveOnRemote`, which gated serving on the reader — and so
   // handed a local machine a page it could read and not answer. A legacy
   // `serveOnRemote: false` is still read as `serve: "never"`.
-  // Either way NOTHING IS PUBLISHED on a detection: a server is one process
-  // ended by one flag, while a published page is one this tooling cannot
-  // remove, so that half stays an explicit ask. Teardown names a server that
+  // Either way NOTHING IS PUBLISHED: a server is one process ended by one flag,
+  // and nothing in this workflow publishes the page. Teardown names a server that
   // served the last spec, and `spec-env prune` reaps a pidfile whose process is
   // gone. Default: true.
   //
-  // `allowNetwork` and `allowRemote` decide WHICH TIERS a render offers, and
-  // they replaced the engine guessing where the reader was sitting. It guessed
+  // `allowNetwork` decides WHICH TIERS a render offers beyond `local`, and it
+  // replaced the engine guessing where the reader was sitting. It guessed
   // for a while and got it wrong three separate ways in one day: a file:// page
   // on a session detected `unknown`, a LAN URL for a phone that had left the
   // network, and an address that changed underneath a reader mid-session. So
@@ -441,26 +618,21 @@ through to a documented conservative default; see the field notes below.
   // turns it on — and you pick the one that reaches you.
   //
   //   `allowNetwork` — whether the review server binds EVERY INTERFACE, so the
-  //                    page opens on your phone, or loopback only. THIS IS WHAT
-  //                    CHOOSES THE BIND; `reader` no longer does. Default: true,
-  //                    which matches what the engine already did.
-  //   `allowRemote`  — whether PUBLISHING is permitted for EVERY spec. It
-  //                    permits it; it publishes nothing. Default: FALSE,
-  //                    because a published page is one skitterspec cannot
-  //                    delete, so it must never happen unasked. This is the
-  //                    PROJECT DEFAULT: `/spec-remote-review` permits one spec
-  //                    at a time, in a gitignored sidecar beside its page, and
-  //                    never edits this file — `review allow remote --project`
-  //                    is what does.
+  //                    page opens on your phone (`network`, the LAN URL) and
+  //                    over your tailnet (`remote`), or loopback only. THIS IS
+  //                    WHAT CHOOSES THE BIND; `reader` no longer does.
+  //                    Default: true, which matches what the engine already did.
+  //   `allowRemote`  — RETIRED, and ignored if present. It permitted publishing
+  //                    the page as a claude.ai artifact; that tier is gone, and
+  //                    `remote` now names the tailnet address on
+  //                    `allowNetwork`'s switch (feat-tailnet-remote-tier).
   //
-  // `local` and `network` are two doors into ONE ROOM — the page POSTs to
-  // `location.pathname`, so both reach the same server and the same waiting
-  // verdict, and one wait covers both. `remote` is a second store: a verdict
-  // pressed on a published page needs `/spec-reviewed`, because nothing pushes
-  // from an artifact's store into a conversation.
+  // `local`, `network` and `remote` are three doors into ONE ROOM — the page
+  // POSTs to `location.pathname`, so each reaches the same server and the same
+  // waiting verdict, and one wait covers them all.
   //
-  // Both are toggled by `spec-env review allow <tier> --set [on|off]`, where an
-  // empty value toggles — which is what `/spec-remote-review` runs. It writes
+  // It is toggled by `spec-env review allow network --set [on|off]`, where an
+  // empty value toggles. It writes
   // THIS FILE in the primary checkout, so it changes for everyone who pulls and
   // leaves that tree dirty; the engine says so when it does.
   //
@@ -476,6 +648,10 @@ through to a documented conservative default; see the field notes below.
   // stage, typecheck, test, conventional message — and SAYS it took that path,
   // because a commit made under rules nobody configured must not read as one
   // made under /commit.
+  //
+  // `projectName` is SUPERSEDED by `project.name` and still read beneath it,
+  // so a config that set it keeps its name. Set `project.name` instead.
+  // Default: "".
   //
   // THERE IS NO OFF SWITCH. `"none"` existed and was removed: it produced a
   // verdict that records itself and does nothing, which is the one thing a
@@ -570,17 +746,66 @@ through to a documented conservative default; see the field notes below.
     "serve": "always",
     "commitWith": "/commit",
     "required": true,
+    "projectName": "",
     "reviewers": []
   }
 }
 ```
 
+## A project in a subfolder of its repo
+
+Most projects ARE their repo: `specs/` and `.claude/` sit at the git root. Some
+cannot — a Visual Studio solution folder beside `Sql/` and a prototype or two,
+where sessions start in the solution folder, so that is where `.claude/` must be
+for its skills and hooks to load, and where `specs/` belongs. That works with no
+configuration:
+
+```
+C:\Code\LSC App\                ← git root
+├── FF.CSC.Solution\             ← the project: specs/, .claude/, run Claude here
+├── Sql\
+└── Prototype\
+C:\Code\LSC App-wt\<spec>\       ← each spec's worktree, beside the repo
+```
+
+- **The project is found, not configured.** Every `spec-env` verb walks up from
+  where it is run to the nearest folder holding `specs/.core/`, stopping at the
+  git root. Found at the root, it behaves exactly as it always has; found in a
+  subfolder, that subfolder is the project — from inside it or anywhere beneath
+  it. `spec-env resolve` and `skitterspec status` print a
+  `subfolder:  FF.CSC.Solution/ (in repo C:\Code\LSC App)` line when it is not
+  the root, and nothing extra when it is. Several projects in one repo are not
+  supported: the nearest `specs/.core/` wins.
+- **Repo-level things resolve against the repo root**: `worktree.root`, `{repo}`
+  (`LSC App`, not the project folder's name) and therefore the worktree layout.
+  A spec's worktree is a checkout of the whole repo, with the project at the same
+  place inside it.
+- **Everything in this file is project-relative**: `setup`, `dev`, seed files,
+  `docker.composeFile` and `docker.envFile`, `registry`, `spec.companionPaths`,
+  and the folder `/spec-start` moves the session into
+  (`<worktree>/FF.CSC.Solution`). Git commands run against the worktree.
+- **The review page lists git paths**, so the project's files carry its folder
+  (`FF.CSC.Solution/specs/…`) and a change beside it (`Sql/…`) is shown as code.
+- **The main guard covers the whole primary checkout**, not only the project
+  folder: a write to `Sql/` on the base branch is unreviewed work too.
+- **Install skitterspec in the project folder or above it.** The hooks find the
+  engine by walking UP from the session's folder to a `node_modules/.bin`; an
+  install below the project (say an Angular `ClientApp/node_modules`) is not
+  found, and the hooks fall back to `skitterspec` on your PATH.
+- **Run `spec-sync` from the project folder.** The tracker providers take the
+  project from where they are run (or `--dir`); `release.ignorePaths` are read
+  against the project, so `specs/` means the project's.
+- **Windows**: git prints `/` and paths with spaces are quoted in every command
+  the engine prints. A deep spec folder inside a worktree can pass 260
+  characters — set `git config --global core.longpaths true` once.
+
 ## Token expansion
 
-- `{repo}` — primary checkout dir basename (e.g. `skitterspec`).
+- `{repo}` — the repo root's dir basename (e.g. `skitterspec`) — the primary
+  checkout's root, which for a project in a subfolder is the folder above it.
 - `{repoSlug}` — `{repo}` lower-cased, non-alphanumerics collapsed to `-`
   (safe for a `COMPOSE_PROJECT_NAME`).
-- `{slug}` — the spec slug (folder name minus its `feat-`/`bug-` prefix).
+- `{slug}` — the spec slug (folder name minus its `feat-`/`bug-`/`hotfix-`/`chore-` prefix).
 
 ## Pruning orphaned test-DB volumes
 
