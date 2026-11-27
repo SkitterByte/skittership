@@ -71,7 +71,7 @@ F1's subject. Run `node --test test/hotfix-carried-notes.test.js`. Red:
 
 | # | Phase | Status |
 |---|-------|--------|
-| 1 | [Fix](01-fix.md) | ✅ (manual ereqs check open) |
+| 1 | [Fix](01-fix.md) | ✅ (ereqs check deferred) |
 
 ## Impact
 
@@ -90,3 +90,6 @@ F1's subject. Run `node --test test/hotfix-carried-notes.test.js`. Red:
   hotfix sections copied onto main by date, `cherry-pick -x` printed; test
   green, `pnpm test` 331/331. A section is placed by tag time only when one
   side is a hotfix, so mainline ordering is untouched.
+- 2026-11-27 — Completed; all phases done, tests green (331/331). Deferred:
+  the ereqs `--retro` check (acceptance 4). The project guard keeps this
+  session out of ereqs, so run it from an ereqs session.

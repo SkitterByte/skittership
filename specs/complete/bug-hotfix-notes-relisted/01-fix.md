@@ -30,11 +30,11 @@ and give main the hotfix sections.
 
 ## Manual steps
 
-- [ ] Verify against ereqs (acceptance 4), from a session opened in ereqs.
+- [ ] *(Deferred at completion)* Verify against ereqs (acceptance 4), from a session opened in ereqs.
       This session's project guard refuses git commands there.
 
       ```
-      node ~/code/skittership-wt/hotfix-notes-relisted/assets/scripts/generate-releases.cjs --retro
+      node ~/code/skittership/assets/scripts/generate-releases.cjs --retro
       git diff --stat RELEASES.md
       grep '^## ' RELEASES.md | head -20
       ```
