@@ -5,7 +5,7 @@ stack + host dev servers + a front-door proxy per in-progress spec).
 Provisioning is folded into `/spec-start`, teardown into `/spec-complete` ·
 `/spec-cancel`, traffic diversion is `/spec-connect`, and reading a spec's diff
 is `/spec-diff`; the `skitterspec spec-env
-<up|bootstrap|nospec|main|project|down|prune|dev|connect|integrate|disposition|handoff|hotfix|live|review|stage|checks|status|resolve|resume|base>` CLI is
+<up|bootstrap|nospec|main|project|down|prune|dev|connect|integrate|disposition|handoff|hotfix|live|review|stage|checks|status|resolve|resume|run|base>` CLI is
 the engine beneath them.
 
 **Once this file is present, isolation is the default policy:** `/spec-start` gives
@@ -177,7 +177,7 @@ through to a documented conservative default; see the field notes below.
   //   machine leaves them pending here. `spec-env hotfix land` prints them
   //   after a carry that moved the base branch, and not at all when it moved
   //   nothing (held, already carried, or `hotfix.cherryPickMain` false).
-  // The engine only plans: /spec-complete, /spec-to-main and /no-spec run
+  // The engine only plans: /spec-complete, /spec-land and /no-spec run
   // them (a /spec documents-only land does not). They stop at the first
   // failure, report it as a caveat, and never undo the land or block
   // teardown. Literal strings — tokens are NOT expanded, because they run on
@@ -265,7 +265,7 @@ through to a documented conservative default; see the field notes below.
   // Front-door proxy for `spec-env connect <spec>` — a small bundled Node
   // reverse proxy (no external install) that exposes ONE connected spec's
   // frontPort dev servers on the canonical ports. Exclusive: one target at a
-  // time. `connect main` stops it so the primary checkout owns the ports again.
+  // time. `connect off` stops it so the primary checkout owns the ports again.
   "proxy": {
     "enabled": true,        // false = the connect command is unavailable
     "host": "127.0.0.1"     // bind host for the canonical ports
@@ -407,7 +407,7 @@ through to a documented conservative default; see the field notes below.
   // skitterspec lifecycle command aimed at ANOTHER skitterspec project (a
   // checkout with specs/.core/); reads and every other program pass. The user
   // lifts it for one session with /allow-project <name>; false turns it off
-  // for this project. Its sibling `mainIsLandingZone` is the main guard's switch.
+  // for this project. Its sibling `baseIsLandingZone` is the main guard's switch.
   "guards": {
     "refuseTeardownIfDirty": true,
     "refuseTeardownIfUnpushed": true,
@@ -436,11 +436,30 @@ through to a documented conservative default; see the field notes below.
     "deleteRemoteBranch": "prompt"
   },
 
+  // Autonomous runs (`spec-env run`, `/spec-next --auto`). A spec builds every
+  // phase to the end, committing each and keeping each phase's page as a
+  // snapshot, instead of stopping on every phase for a verdict.
+  //   default: "supervised" (stop per phase, as always) or "auto". A spec's
+  //            `> **Run:**` header overrides it, and `--auto` / `--supervised`
+  //            on the command override both.
+  //   then:    how an autonomous run ends — "pause" (one final page that
+  //            waits: Complete · Push branch · Open PR), "push" (push the
+  //            branch) or "pr" (`/spec-complete`'s PR run). Setting push or pr
+  //            here IS the push consent for runs that take it. `--then`
+  //            overrides it.
+  //   maxFixAttempts: tries at a red phase before the run stops and waits.
+  // An unrecognised value falls back to its default, never to "auto".
+  "auto": {
+    "default": "supervised",
+    "then": "pause",
+    "maxFixAttempts": 3
+  },
+
   // Live overlay (`spec-env live` / `/spec-live`): test a spec on the already-
   // running dev server by checking its branch out in the primary checkout.
   // `migrations` is a list of globs (`**`, `*`, `?`) marking migration files; a
   // branch that changes any of them is treated as STATEFUL and `live take`
-  // refuses it (code-only v1 — use `/spec-connect` for those). Default: none.
+  // refuses it (code-only v1). Default: none.
   // Nothing is detected for you: an EF Core project wants
   // ["**/Migrations/**"], so a spec adding a migration is refused rather than
   // applied to the shared dev database.
@@ -466,9 +485,21 @@ through to a documented conservative default; see the field notes below.
   // [] (or absent) = none, and take and release print what they always did. It
   // does not replace the "restart your dev server" warning — an install is not
   // a restart.
+  //
+  // `refusedReach` is how THIS project reaches a branch live refuses (it changes
+  // migrations) — the refusal, and `/spec-next`'s manual-steps `Next`, name it:
+  //   "worktree"     run it from the spec's worktree against your own database
+  //                  (`/spec-connect <spec>` where it has a stack)
+  //   "pr"           share it as a draft PR for a pipeline to deploy (`/spec-pr`)
+  //   "live-confirm" let live take it after a confirm: the refusal offers
+  //                  `live take <spec> --allow-migrations` once per branch HEAD,
+  //                  and every such take is recorded in .spec-env/live-bypass.json
+  // Unset (the default) lists all three. Any other value reads as unset — never
+  // as "live-confirm" — and `live take` says so.
   "live": {
     "migrations": [],
-    "afterSwitch": []
+    "afterSwitch": [],
+    "refusedReach": null
   },
 
   // Hotfix landing (`spec-env hotfix land` / `/spec-complete` on a Type: Hotfix
@@ -814,17 +845,29 @@ when that path is skipped — a declined/guard-aborted teardown, a manual
 `git worktree remove`, or `--keep-volumes`. Over many worktrees these orphaned
 DB volumes pile up and eat disk.
 
-`skitterspec spec-env prune` reconciles the live volumes in the
-`{repoSlug}_*` namespace against the specs that still have a **worktree** and
-lists the orphans (volumes owned by no live spec) plus the `docker volume rm`
-commands to remove them. It plans only — you run the printed commands — and it
-frees any stale registry slot for a reaped spec.
+`skitterspec spec-env prune` reconciles the volumes spec stacks created
+against the specs that still have a **worktree** and lists the orphans
+(volumes owned by no live spec) plus the `docker volume rm` commands to remove
+them. It plans only — you run the printed commands — and it frees any stale
+registry slot for a reaped spec.
+
+- **Only a spec stack's volume is ever a candidate.** Its
+  `com.docker.compose.project` label must match `docker.projectNamePattern`
+  (with `{slug}` as the wildcard) — a name prefix is not enough. The primary
+  checkout's own volumes, external and unlabelled or labelled with the base
+  project, are never listed, and nor is any name the base `composeFile`
+  mentions.
+- **Never a volume in use.** Anything a container references, running or
+  stopped, is kept. If docker cannot answer, prune lists nothing and says it
+  cannot tell.
+- **`docker.enabled: false` lists nothing** — no spec there ever had a stack.
 
 - **Liveness = an existing worktree, not the registry** (the registry is what
   goes stale). A spec with a live worktree — in any bucket, including one checked
   out only on its branch — is always protected.
 - **No backup.** Unlike `spec-env down`, prune does **not** run
-  `backupCommand`: an orphan has no running DB to dump. Add `--older-than <days>`
+  `backupCommand`: an orphan is used by no container, so there is no running
+  DB to dump. Add `--older-than <days>`
   to only reap volumes older than a cutoff (volumes of unknown age are kept).
 - `/spec-complete` and `/spec-cancel` run prune (confirm-first) as their last
   teardown step, so orphans get swept as specs finish. You can also run it by
