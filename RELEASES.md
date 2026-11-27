@@ -5,6 +5,11 @@ What's new for users of skittership. For the full technical log see
 
 Generated from `Release-Note:` commit footers.
 
+## 2.3.0 — 27 Nov 2026
+
+### Release tooling
+- **Fixed** — After a hotfix, the next release from main no longer lists the hotfix's fixes again as new. Main's release notes now include each hotfix's own section, in date order. Pick fixes onto main with git cherry-pick -x. Set releases.carriedHotfixNotes to "note" to show them as "Already on prod since <tag>" instead.
+
 ## 2.2.0 — 9 Nov 2026
 
 **Highlights:** A new release command plans a release by default, cuts it with --yes (bump, notes, tests, your own pre-tag checks, commit, tag) and pushes only with --push, one tag at a time so CI always fires. It works per package in a monorepo.
