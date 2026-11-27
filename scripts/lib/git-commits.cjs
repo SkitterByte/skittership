@@ -117,7 +117,8 @@ function getCommitsSinceLastTag(
     // (v1.0.0-hotfix.1 sorts above v1.0.0) it based the release on a tag
     // outside main's history. The ancestor is the release this one actually
     // builds on, so a fix cherry-picked to main is listed again in main's next
-    // section — deliberately: environments that deploy main get it only then.
+    // CHANGELOG section — deliberately: environments that deploy main get it
+    // only then. RELEASES.md filters it out afterwards (lib/hotfix-carry.cjs).
     //
     // RELEASE_BASE_TAG overrides it (the hotfix script passes it, and so did
     // consumers' local hotfix wrappers before this existed).

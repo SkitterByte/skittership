@@ -198,7 +198,7 @@ function nextSteps(p, versionCommit) {
     `  git push origin ${p.branch}`,
     `  git push origin ${p.tag}        # starts the deploy`,
     '  then carry the fix to main, leaving the version commit behind:',
-    `  git switch main && git cherry-pick ${p.baseTag}..${versionCommit}~1`,
+    `  git switch main && git cherry-pick -x ${p.baseTag}..${versionCommit}~1`,
   ].join('\n')
 }
 

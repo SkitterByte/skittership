@@ -124,9 +124,12 @@ node scripts/generate-changelog.cjs --retro 3   # or just the newest 3
 
 **Which commits a section covers.** A release's section lists the commits
 since the **nearest earlier release tag in its own history** (`git describe`),
-not the newest tag in the repo. After a hotfix, main's next section therefore
-lists the cherry-picked fix again: environments that deploy main get it only
-in that release. To choose the base yourself, set `RELEASE_BASE_TAG=<tag>`.
+not the newest tag in the repo. After a hotfix, main's next CHANGELOG section
+therefore lists the cherry-picked fix again: environments that deploy main get
+it only in that release. RELEASES.md does not: a note whose commit a
+`-hotfix.N` tag already shipped is left out (see
+[Hotfix releases](#hotfix-releases)). To choose the base yourself, set
+`RELEASE_BASE_TAG=<tag>`.
 If tags exist but none is in HEAD's history, even after a shallow clone is
 deepened, the generators refuse and write nothing rather than guess. Set
 `RELEASE_BASE_TAG` to go on.
@@ -304,6 +307,16 @@ runs your own `npm version <v>` (or `pnpm version` in a pnpm project), so your
 `preversion`/`version` hooks regenerate CHANGELOG and RELEASES as usual. The
 new section lists only the fix.
 
+**Carrying the fix to main.** Pick with `-x`, as the printed command does, so
+each copy names the commit it came from. When main next releases, RELEASES.md
+leaves out any note whose commit a `-hotfix.N` tag dated before that release
+already shipped: matched by its `(cherry picked from commit …)` line, or
+failing that by an identical patch. A commit that only shares a subject is
+kept. Main's RELEASES.md also gains each hotfix's section, copied from the
+hotfix tag's own RELEASES.md and placed by date, once. CHANGELOG.md is not
+filtered. Set `releases.carriedHotfixNotes: "note"` to keep a carried note as
+`Already on prod since <tag>: <note>` instead of dropping it.
+
 | Flag | Does |
 |------|------|
 | *(none)* | Cut the version, then print the next commands: push the branch, push the tag (which starts the deploy), and carry the fix to main without the version commit |
@@ -346,6 +359,10 @@ It refuses, with one line and a non-zero exit, when:
 `releases.emptyRelease` is what a release with no user-facing notes says:
 `true` (the default) for "No user-facing changes in this release.", a string
 for your own wording, or `false` to write no section for it at all.
+
+`releases.carriedHotfixNotes` is what main's release notes do with a note a
+hotfix already shipped: `"drop"` (the default) or `"note"`, which lists it as
+`Already on prod since <tag>: <note>`.
 
 `hotfix.branchPrefix` sets the branches `release:hotfix` will run on. It
 defaults to `hotfix/`, and `init` writes it only when you change it.

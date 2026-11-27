@@ -103,6 +103,7 @@ function hotfixProject({ scripts = {} } = {}) {
     'check-release-index.cjs',
     'lib/git-commits.cjs',
     'lib/config.cjs',
+    'lib/hotfix-carry.cjs',
   ]) {
     fs.copyFileSync(path.join(ASSETS, f), path.join(dir, 'scripts', f))
   }
@@ -205,7 +206,7 @@ test('without --json it prints the next commands, branch before tag', () => {
   const branchAt = stdout.indexOf('git push origin hotfix/x')
   const tagAt = stdout.indexOf('git push origin v1.0.0-hotfix.1')
   assert.ok(branchAt >= 0 && tagAt > branchAt, stdout)
-  assert.match(stdout, /git cherry-pick v1\.0\.0\.\.[0-9a-f]{40}~1/)
+  assert.match(stdout, /git cherry-pick -x v1\.0\.0\.\.[0-9a-f]{40}~1/)
 })
 
 test('--push sends the branch, then the tag', () => {

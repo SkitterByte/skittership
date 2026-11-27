@@ -31,6 +31,9 @@
  * `false` to write no section at all. Normalised here to the text, or `null`
  * when disabled.
  *
+ * `releases.carriedHotfixNotes` is what a note a `-hotfix.N` tag already
+ * shipped becomes in a later section: `"drop"` (default) or `"note"`.
+ *
  * `hotfix.branchPrefix` is the branch prefix `release-hotfix.cjs` requires
  * before it will cut a `-hotfix.N` version.
  *
@@ -82,6 +85,7 @@ function defaultsFor(dir) {
       productName: basename(dir),
       scopeAreas: {},
       emptyRelease: DEFAULT_EMPTY_RELEASE,
+      carriedHotfixNotes: 'drop',
     },
     versionHook: true,
     hotfix: { branchPrefix: 'hotfix/' },
@@ -249,6 +253,10 @@ function mergeConfig(base, parsed) {
     } else if (typeof empty === 'string' && empty.trim()) {
       base.releases.emptyRelease = empty.trim()
     }
+    // A note a hotfix already shipped: dropped, or kept as "Already on prod
+    // since <tag>". Anything but "note" keeps the default, so a typo cannot
+    // bring the duplicates back.
+    if (parsed.releases.carriedHotfixNotes === 'note') base.releases.carriedHotfixNotes = 'note'
   }
 
   // `null` reads as absent, like leaving the key out.

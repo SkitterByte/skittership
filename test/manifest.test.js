@@ -59,6 +59,7 @@ test('a fresh init writes a manifest naming every managed file', async () => {
     ...RULES.map((n) => `.claude/rules/${n}`),
     'scripts/lib/git-commits.cjs',
     'scripts/lib/config.cjs',
+    'scripts/lib/hotfix-carry.cjs',
     'scripts/generate-changelog.cjs',
     'scripts/generate-releases.cjs',
     'scripts/check-release-index.cjs',

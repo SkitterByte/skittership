@@ -30,6 +30,7 @@
  * them in production). Unmapped scopes fall back to Title-Case of the scope.
  */
 
+const { execFileSync } = require('node:child_process')
 const { existsSync, readFileSync, writeFileSync } = require('node:fs')
 const { basename, join } = require('node:path')
 
@@ -41,6 +42,7 @@ const {
   getCommitsSinceLastTag,
   getTagDate,
   globMatcher,
+  compareVersions,
   indexOfOlderSection,
   nearestAncestorTag,
   parseCommit,
@@ -50,6 +52,7 @@ const {
   VERSION_PATTERN,
 } = require('./lib/git-commits.cjs')
 const { loadConfig, resolvePackage, DEFAULT_EMPTY_RELEASE } = require('./lib/config.cjs')
+const { HOTFIX_TAG, carriedFrom, hotfixTagsBefore, isAncestor, tagTimes } = require('./lib/hotfix-carry.cjs')
 
 // Buckets render in this order within each area.
 const BUCKET_ORDER = ['Action required', 'New', 'Improved', 'Fixed']
@@ -180,7 +183,7 @@ function renderReleasesSection(version, isoDate, notes, emptyText = DEFAULT_EMPT
     return lines.join('\n') + '\n'
   }
 
-  const highlights = notes.filter((n) => n.highlight)
+  const highlights = notes.filter((n) => n.highlight && !n.carried)
   if (highlights.length === 1) {
     lines.push(`**Highlights:** ${highlights[0].text}`)
     lines.push('')
@@ -196,20 +199,44 @@ function renderReleasesSection(version, isoDate, notes, emptyText = DEFAULT_EMPT
     const areaNotes = notes.filter((n) => n.area === area)
     for (const bucket of BUCKET_ORDER) {
       areaNotes
-        .filter((n) => n.bucket === bucket)
+        .filter((n) => n.bucket === bucket && !n.carried)
         .forEach((n) => lines.push(`- **${bucket}** — ${n.text}`))
     }
+    // `releases.carriedHotfixNotes: "note"` — shipped already, said once.
+    areaNotes
+      .filter((n) => n.carried)
+      .forEach((n) => lines.push(`- Already on prod since ${n.carried}: ${n.text}`))
     lines.push('')
   }
 
   return lines.join('\n').trimEnd() + '\n'
 }
 
-/** Idempotently insert/replace a release's section by version (newest on top). */
-function upsertReleasesSection(content, newSection, version) {
-  const existingRegex = new RegExp(
+function sectionRegex(version) {
+  return new RegExp(
     `(^|\\n)## ${escapeRegex(version)} [^\\n]*\\n[\\s\\S]*?(?=\\n## \\d|\\n---|$)`,
   )
+}
+
+/** A version's section as it stands in `content`, or null. */
+function extractReleasesSection(content, version) {
+  const match = content.match(sectionRegex(version))
+  return match ? `${match[0].slice(match[1].length).trimEnd()}\n` : null
+}
+
+const isHotfixVersion = (version) => HOTFIX_TAG.test(version)
+
+/**
+ * Idempotently insert/replace a release's section by version (newest on top).
+ *
+ * `timeOf(version)`, when given, is the version's tag time (unix seconds) or
+ * undefined. A hotfix section is placed by that time against its neighbours —
+ * on the base branch a hotfix of an old release ships between two newer ones —
+ * while two mainline sections keep descending version order, as they always
+ * have. Ties, and anything untimed, fall back to version order.
+ */
+function upsertReleasesSection(content, newSection, version, timeOf = null) {
+  const existingRegex = sectionRegex(version)
   const existingMatch = content.match(existingRegex)
   if (existingMatch) {
     const leading = existingMatch[1] ?? ''
@@ -223,7 +250,9 @@ function upsertReleasesSection(content, newSection, version) {
   // suffixed version whole: `36.4.0-hotfix.1` read as no-match let hotfix.2
   // land below it, above `36.4.0`.
   const headingRe = new RegExp(`\\n## (${VERSION_PATTERN})\\s`)
-  const olderIdx = indexOfOlderSection(content, version, headingRe)
+  const olderIdx = timeOf
+    ? indexOfOlderByTime(content, version, headingRe, timeOf)
+    : indexOfOlderSection(content, version, headingRe)
   if (olderIdx >= 0) {
     const before = content.slice(0, olderIdx).replace(/\s+$/, '')
     const after = content.slice(olderIdx + 1)
@@ -233,11 +262,26 @@ function upsertReleasesSection(content, newSection, version) {
   return `${content.replace(/\s+$/, '')}\n\n${newSection}`
 }
 
+function indexOfOlderByTime(content, version, headingRegex, timeOf) {
+  const re = new RegExp(headingRegex.source, 'g')
+  const mine = timeOf(version)
+  let match
+  while ((match = re.exec(content)) !== null) {
+    const theirs = timeOf(match[1])
+    const timed =
+      (isHotfixVersion(version) || isHotfixVersion(match[1])) &&
+      mine !== undefined &&
+      theirs !== undefined &&
+      mine !== theirs
+    const older = timed ? theirs < mine : compareVersions(match[1], version) < 0
+    if (older) return match.index
+  }
+  return -1
+}
+
 /** Remove a version's section entirely, if present. */
 function removeReleasesSection(content, version) {
-  const regex = new RegExp(
-    `(^|\\n)## ${escapeRegex(version)} [^\\n]*\\n[\\s\\S]*?(?=\\n## \\d|\\n---|$)`,
-  )
+  const regex = sectionRegex(version)
   if (!regex.test(content)) return { content, removed: false }
   return { content: content.replace(regex, '').replace(/\n{3,}/g, '\n\n'), removed: true }
 }
@@ -321,12 +365,70 @@ function takePackageArg(args) {
   return { name, rest: [...args.slice(0, idx), ...args.slice(idx + 2)] }
 }
 
-function notesFor(commitLines, scopeAreas) {
-  return commitLines
+/**
+ * The release notes in `commitLines`. With `carry` (`{ end, cutoff, mode,
+ * times, dropped }`), a note whose commit a hotfix already shipped is left out
+ * and pushed onto `carry.dropped` — or, in `"note"` mode, kept and marked with
+ * the hotfix tag it shipped in.
+ */
+function notesFor(commitLines, scopeAreas, carry = null) {
+  const pairs = commitLines
     .map(parseCommit)
     .filter((c) => c !== null)
-    .map((c) => parseReleaseNote(c, scopeAreas))
-    .filter((n) => n !== null)
+    .map((commit) => ({ commit, note: parseReleaseNote(commit, scopeAreas) }))
+    .filter((p) => p.note !== null)
+  if (!carry || pairs.length === 0) return pairs.map((p) => p.note)
+
+  const carried = carriedFrom(
+    pairs.map((p) => p.commit),
+    carry,
+  )
+  const notes = []
+  for (const { commit, note } of pairs) {
+    const tag = carried.get(commit.hash)
+    if (!tag) notes.push(note)
+    else if (carry.mode === 'note') notes.push({ ...note, carried: tag })
+    else carry.dropped.push({ tag, text: note.text })
+  }
+  return notes
+}
+
+function reportCarried(dropped, label = '') {
+  if (dropped.length === 0) return
+  console.log(`  ${label}${dropped.length} note(s) already shipped by a hotfix were left out:`)
+  for (const { tag, text } of dropped) console.log(`    ${tag}: ${text}`)
+}
+
+/** `version`'s section as the hotfix tag itself recorded it, or null. */
+function sectionFromTag(tag, file, version) {
+  try {
+    const text = execFileSync('git', ['show', `${tag}:${file}`], { encoding: 'utf-8', stdio: 'pipe' })
+    return extractReleasesSection(text, version)
+  } catch {
+    return null // the tag carries no such file — nothing to copy
+  }
+}
+
+/**
+ * Copy into `content` each hotfix section the base branch is missing: every
+ * hotfix tag dated at or before `cutoff` that is not an ancestor of `end`,
+ * read from that tag's own release-notes file. A section already present is
+ * left exactly as it is, so regenerating never duplicates or rewrites one.
+ *
+ * A tag whose file has no section for it (notes off, an empty release with
+ * placeholders off) is skipped: there is nothing it shipped to copy.
+ */
+function syncHotfixSections(content, { end, cutoff, file, scheme, times, timeOf }) {
+  let added = 0
+  for (const { tag } of hotfixTagsBefore(end, cutoff, times)) {
+    const version = scheme.versionOf(tag)
+    if (!version || extractReleasesSection(content, version)) continue
+    const section = sectionFromTag(tag, file, version)
+    if (!section) continue
+    content = upsertReleasesSection(content, section, version, timeOf)
+    added += 1
+  }
+  return { content, added }
 }
 
 /**
@@ -389,6 +491,7 @@ function resolveOptions(options = {}) {
     emptyRelease: options.emptyRelease === undefined ? DEFAULT_EMPTY_RELEASE : options.emptyRelease,
     scheme: options.scheme || DEFAULT_SCHEME,
     attribution: options.attribution || null,
+    carriedHotfixNotes: options.carriedHotfixNotes === 'note' ? 'note' : 'drop',
   }
 }
 
@@ -399,11 +502,38 @@ function updateReleases(newVersion, options = {}) {
 }
 
 function writeRelease(newVersion, options, orphans) {
-  const { file, productName, scopeAreas, changelogFile, emptyRelease, scheme, attribution } =
-    resolveOptions(options)
+  const {
+    file,
+    productName,
+    scopeAreas,
+    changelogFile,
+    emptyRelease,
+    scheme,
+    attribution,
+    carriedHotfixNotes,
+  } = resolveOptions(options)
   const releasesPath = join(process.cwd(), file)
   const header = defaultReleasesHeader(productName, changelogFile)
   let content = readReleases(releasesPath, header)
+
+  // Where this release ends, and when: its tag once it exists, else HEAD now
+  // (the `npm version` path, where the tag is still to be made).
+  const times = tagTimes()
+  const ownTag = scheme.tagFor(newVersion)
+  const end = options.range ? options.range.to : tagExists(ownTag) ? ownTag : 'HEAD'
+  const cutoff = times.get(end) ?? Math.floor(Date.now() / 1000)
+  const timeOf = (version) => times.get(scheme.tagFor(version))
+  const carry = { end, cutoff, times, mode: carriedHotfixNotes, dropped: [] }
+
+  // On the base branch, the hotfixes cut from older releases belong in this
+  // file too: they shipped, and their notes are no longer listed as new.
+  let synced = 0
+  if (!isHotfixVersion(newVersion)) {
+    const result = syncHotfixSections(content, { end, cutoff, file, scheme, times, timeOf })
+    content = result.content
+    synced = result.added
+  }
+  if (synced > 0) console.log(`  added ${synced} hotfix section(s) from their own tags`)
 
   let range = 'unknown range'
   const walked = getCommitsSinceLastTag(newVersion, {
@@ -414,12 +544,13 @@ function writeRelease(newVersion, options, orphans) {
   })
   const selected = select(walked, attribution)
   orphans.push(...selected.orphans)
-  const notes = notesFor(selected.lines, scopeAreas)
+  const notes = notesFor(selected.lines, scopeAreas, carry)
+  reportCarried(carry.dropped)
   if (notes.length === 0 && !emptyRelease) {
     console.log(`No Release-Note footers found since last tag — skipping ${file} update`)
     // Ensure the artifact exists so a version hook's downstream steps have a
     // file to act on even on a release with no user-facing notes.
-    if (!existsSync(releasesPath)) writeFileSync(releasesPath, content, 'utf-8')
+    if (!existsSync(releasesPath) || synced > 0) writeFileSync(releasesPath, content, 'utf-8')
     return
   }
 
@@ -431,9 +562,9 @@ function writeRelease(newVersion, options, orphans) {
   const date = getTagDate(scheme.tagFor(newVersion))
   const section = renderReleasesSection(newVersion, date, notes, emptyRelease)
   const before = content
-  content = upsertReleasesSection(content, section, newVersion)
+  content = upsertReleasesSection(content, section, newVersion, timeOf)
 
-  if (content === before) {
+  if (content === before && synced === 0) {
     // Do not claim an update that did not happen — and when the version is
     // already tagged, say how much work is deliberately excluded, so "no diff"
     // cannot read as "nothing pending".
@@ -462,8 +593,18 @@ function writeRelease(newVersion, options, orphans) {
 }
 
 function retroFillReleases(count, options = {}) {
-  const { file, productName, scopeAreas, changelogFile, emptyRelease, scheme, attribution } =
-    resolveOptions(options)
+  const {
+    file,
+    productName,
+    scopeAreas,
+    changelogFile,
+    emptyRelease,
+    scheme,
+    attribution,
+    carriedHotfixNotes,
+  } = resolveOptions(options)
+  const times = tagTimes()
+  const timeOf = (version) => times.get(scheme.tagFor(version))
   const releasesPath = join(process.cwd(), file)
   const header = defaultReleasesHeader(productName, changelogFile)
   let content = readReleases(releasesPath, header)
@@ -479,16 +620,31 @@ function retroFillReleases(count, options = {}) {
   let updated = 0
 
   for (const tag of targets) {
+    const version = scheme.versionOf(tag)
+
+    // A hotfix from another line: its section is what that tag shipped, so
+    // copy it rather than rebuilding it from a range this branch never held.
+    if (isHotfixVersion(version) && !isAncestor(tag, 'HEAD')) {
+      const shipped = sectionFromTag(tag, file, version)
+      if (shipped) {
+        content = upsertReleasesSection(content, shipped, version, timeOf)
+        updated += 1
+        console.log(`✅ ${tag}: copied its section from the tag`)
+        continue
+      }
+    }
+
     // The release this one built on — its nearest ancestor tag, not its
     // neighbour by sort, which for a hotfix is a tag on another line.
     const previousTag = nearestAncestorTag(`${tag}^`, scheme)
-    const version = scheme.versionOf(tag)
     const selected = select(
       getCommitsBetween(previousTag, tag, { withFiles: Boolean(attribution) }),
       attribution,
     )
     reportOrphans(selected.orphans, `${tag}: `)
-    const notes = notesFor(selected.lines, scopeAreas)
+    const carry = { end: tag, cutoff: times.get(tag), times, mode: carriedHotfixNotes, dropped: [] }
+    const notes = notesFor(selected.lines, scopeAreas, carry)
+    reportCarried(carry.dropped, `${tag}: `)
 
     if (notes.length === 0 && !emptyRelease) {
       // No notes for this tag, and placeholders are switched off. Skipping
@@ -508,7 +664,7 @@ function retroFillReleases(count, options = {}) {
     }
 
     const section = renderReleasesSection(version, getTagDate(tag), notes, emptyRelease)
-    content = upsertReleasesSection(content, section, version)
+    content = upsertReleasesSection(content, section, version, timeOf)
     updated += 1
     if (notes.length === 0) {
       console.log(`✅ ${tag}: no user-facing notes — wrote placeholder`)
@@ -549,6 +705,7 @@ function main(argv) {
     scopeAreas: config.releases.scopeAreas,
     changelogFile: config.changelog.file,
     emptyRelease: config.releases.emptyRelease,
+    carriedHotfixNotes: config.releases.carriedHotfixNotes,
   }
   if (range) options.range = range
   let versionDir = '.'
@@ -606,6 +763,7 @@ module.exports = {
   updateReleases,
   retroFillReleases,
   removeReleasesSection,
+  extractReleasesSection,
   BUCKET_ORDER,
 }
 
