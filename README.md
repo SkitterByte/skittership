@@ -171,10 +171,10 @@ it as the version.
 |-------|---------|------|
 | `tagPrefix` | `<name>@` | The package's tags are `<tagPrefix><version>`. Must end in `@ - _ / .`, optionally followed by `v` (`web-v` → `web-v7.0.3`, `api/v` → `api/v2.1.0`), so one package's tags can never match another's or the root's `v*` |
 | `paths` | every commit | Globs (`**`, `*`, `?`) over changed files. A commit belongs to **every** package one of its files matches, so a shared library's change appears in each package that lists it. A path with no wildcard covers everything beneath it |
-| `releasesFile` | `RELEASES-<name>.md` | Where that package's notes go |
-| `changelogFile` | `CHANGELOG-<name>.md` | Where that package's changelog goes (`generate-changelog.cjs --package`) |
+| `releasesFile` | `<dir>/RELEASES.md`, or `RELEASES-<name>.md` with no `dir` | Where that package's notes go |
+| `changelogFile` | `<dir>/CHANGELOG.md`, or `CHANGELOG-<name>.md` with no `dir` | Where that package's changelog goes (`generate-changelog.cjs --package`) |
 | `productName` | `<name>` | The name in that file's header |
-| `dir` | — | Where the package's `package.json` is, so the version can be left off |
+| `dir` | — | Where the package's `package.json` is, so the version can be left off, and where its files go by default |
 
 Each package's base is its own nearest earlier tag. A package with **no** tags
 yet is a first release and takes all history. One whose tags exist but none is
@@ -185,6 +185,12 @@ in HEAD's history refuses, as above.
 build script). They are left out, and named, because a note dropped in
 silence looks exactly like a note lost. Usually the fix is to remove the
 footer: a change that ships in no package is not user-facing.
+
+**Upgrading from 2.x.** A package with a `dir` and no `releasesFile` used to
+write `RELEASES-<name>.md` at the root; it now writes `<dir>/RELEASES.md`.
+Before the next release, move the file so its history comes with it —
+`git mv RELEASES-<name>.md <dir>/RELEASES.md` — or set `releasesFile` to the
+old path to keep it there. Until you do, every `--package` run says so.
 
 A `--package` changelog counts the commits no package claims rather than
 listing them: unlike a release note, a changelog entry carries no sentence a
@@ -233,7 +239,7 @@ npm run release -- api minor --yes       # a monorepo package (needs packages.ap
 | Level | Does |
 |-------|------|
 | *(none)* | Print the version, tag, base and every step, then stop |
-| `--yes` | Cut it. **Root package:** run the tests and `preTag` hooks, then your own `npm version` (or `pnpm version`), so the version hook writes CHANGELOG and RELEASES as always. **Monorepo package:** bump `<dir>/package.json`, write its notes (`generate-releases.cjs --package`), run the tests and hooks against that exact tree, commit just those two files, and make an annotated tag `<tagPrefix><version>` |
+| `--yes` | Cut it. **Root package:** run the tests and `preTag` hooks, then your own `npm version` (or `pnpm version`), so the version hook writes CHANGELOG and RELEASES as always. **Monorepo package:** bump `<dir>/package.json`, write its changelog and notes (`generate-changelog.cjs --package`, unless `changelog.enabled` is false, then `generate-releases.cjs --package`), run the tests and hooks against that exact tree, commit just those files, and make an annotated tag `<tagPrefix><version>` |
 | `--push` | Also push the branch, then the tag — each in its own `git push` |
 
 **Why one tag per push.** GitHub creates no push event when a single push

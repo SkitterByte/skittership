@@ -42,6 +42,8 @@ test('packages is kept exactly as written, defaults filled only on resolve', () 
   const a = resolvePackage(cfg, 'a')
   assert.strictEqual(a.tagPrefix, 'a@')
   assert.strictEqual(a.releasesFile, 'RELEASES-a.md')
+  assert.strictEqual(a.changelogFile, 'CHANGELOG-a.md')
+  assert.strictEqual(a.legacyReleasesFile, null)
   assert.strictEqual(a.productName, 'a')
   assert.strictEqual(a.dir, null)
   assert.deepStrictEqual(a.paths, ['packages/a/**'])
@@ -49,6 +51,25 @@ test('packages is kept exactly as written, defaults filled only on resolve', () 
   assert.strictEqual(resolvePackage(cfg, 'b').paths, null)
   assert.strictEqual(resolvePackage(cfg, 'nope'), null)
   assert.strictEqual(resolvePackage(cfg, 'toString'), null)
+})
+
+test('with a dir, both files default beside its package.json; explicit paths win', () => {
+  const cfg = loadConfig(
+    configIn({
+      packages: {
+        api: { dir: 'packages/api/' },
+        web: { dir: 'apps/web', releasesFile: 'NOTES.md', changelogFile: 'HISTORY.md' },
+      },
+    }),
+  )
+  const api = resolvePackage(cfg, 'api')
+  assert.strictEqual(api.releasesFile, 'packages/api/RELEASES.md')
+  assert.strictEqual(api.changelogFile, 'packages/api/CHANGELOG.md')
+  assert.strictEqual(api.legacyReleasesFile, 'RELEASES-api.md')
+  const web = resolvePackage(cfg, 'web')
+  assert.strictEqual(web.releasesFile, 'NOTES.md')
+  assert.strictEqual(web.changelogFile, 'HISTORY.md')
+  assert.strictEqual(web.legacyReleasesFile, null)
 })
 
 test('a malformed package entry refuses, naming the package and field', () => {
@@ -172,7 +193,7 @@ test("--package writes that package's notes from its own series, attributed by p
   const r = generate(dir, '--package', 'a', '1.1.0')
   assert.strictEqual(r.status, 0, r.out)
   assert.match(r.out, /a@1\.0\.0\.\.HEAD/)
-  const notes = read(dir, 'RELEASES-a.md')
+  const notes = read(dir, 'packages/a/RELEASES.md')
   assert.match(notes, /^# Release Notes\n\nWhat's new for users of a\./)
   assert.match(notes, /## 1\.1\.0 — /)
   assert.match(notes, /A two/)
@@ -187,7 +208,7 @@ test('a shared-path commit lands in both packages, once each', () => {
 
   assert.strictEqual(generate(dir, '--package', 'a', '1.0.0').status, 0)
   assert.strictEqual(generate(dir, '--package', 'b', '1.0.0').status, 0)
-  for (const file of ['RELEASES-a.md', 'B-NOTES.md']) {
+  for (const file of ['packages/a/RELEASES.md', 'B-NOTES.md']) {
     assert.strictEqual(read(dir, file).match(/Shared fix/g).length, 1, file)
   }
 })
@@ -203,7 +224,7 @@ test('footers no package claims are listed, and left out', () => {
   assert.match(r.out, /1 Release-Note footer\(s\) match no configured package/)
   assert.match(r.out, /    feat\(docs\): A docs page/)
   assert.doesNotMatch(r.out, /docs: tidy/)
-  assert.doesNotMatch(read(dir, 'RELEASES-a.md'), /A docs page/)
+  assert.doesNotMatch(read(dir, 'packages/a/RELEASES.md'), /A docs page/)
 })
 
 test('a package with no tags yet is a first release, not a refusal — stays silent', () => {
@@ -217,7 +238,7 @@ test('a package with no tags yet is a first release, not a refusal — stays sil
   assert.strictEqual(r.status, 0, r.out)
   assert.match(r.out, /all history — no tags/)
   assert.doesNotMatch(r.out, /✖|match no configured package/)
-  assert.match(read(dir, 'RELEASES-a.md'), /A one/)
+  assert.match(read(dir, 'packages/a/RELEASES.md'), /A one/)
 })
 
 test('a range with no footers writes the placeholder, and lists no orphans — stays silent', () => {
@@ -229,7 +250,7 @@ test('a range with no footers writes the placeholder, and lists no orphans — s
   const r = generate(dir, '--package', 'a', '1.0.1')
   assert.strictEqual(r.status, 0, r.out)
   assert.doesNotMatch(r.out, /match no configured package/)
-  assert.match(read(dir, 'RELEASES-a.md'), /## 1\.0\.1 — .*\n\nNo user-facing changes in this release\./)
+  assert.match(read(dir, 'packages/a/RELEASES.md'), /## 1\.0\.1 — .*\n\nNo user-facing changes in this release\./)
 })
 
 test('emptyRelease: false writes no section for a package with no notes', () => {
@@ -238,7 +259,7 @@ test('emptyRelease: false writes no section for a package with no notes', () => 
 
   const r = generate(dir, '--package', 'a', '1.0.0')
   assert.strictEqual(r.status, 0, r.out)
-  assert.doesNotMatch(read(dir, 'RELEASES-a.md') || '', /## 1\.0\.0/)
+  assert.doesNotMatch(read(dir, 'packages/a/RELEASES.md') || '', /## 1\.0\.0/)
 })
 
 test('the version comes from the package dir when none is passed', () => {
@@ -248,7 +269,7 @@ test('the version comes from the package dir when none is passed', () => {
   commit('packages/a/x.js', note('feat', 'a', 'A one'))
 
   assert.strictEqual(generate(dir, '--package', 'a').status, 0)
-  assert.match(read(dir, 'RELEASES-a.md'), /## 3\.2\.1 — /)
+  assert.match(read(dir, 'packages/a/RELEASES.md'), /## 3\.2\.1 — /)
 })
 
 test('no version and no dir refuses, naming both ways to supply one', () => {
@@ -307,7 +328,7 @@ test('without --package, a configured packages map changes nothing', () => {
   assert.match(r.out, /v1\.0\.0\.\.HEAD/)
   assert.doesNotMatch(r.out, /match no configured package/)
   assert.match(read(dir, 'RELEASES.md'), /B one/)
-  assert.strictEqual(read(dir, 'RELEASES-a.md'), null)
+  assert.strictEqual(read(dir, 'packages/a/RELEASES.md'), null)
 })
 
 // --- excludePaths: the root walk leaves other products out -----------------
@@ -414,10 +435,58 @@ test('--package --retro pairs that package’s tags only', () => {
   assert.match(r.out, /a@1\.0\.0: wrote 1 note/)
   assert.match(r.out, /a@1\.0\.1: wrote 1 note/)
   assert.doesNotMatch(r.out, /b@5/)
-  const notes = read(dir, 'RELEASES-a.md')
+  const notes = read(dir, 'packages/a/RELEASES.md')
   assert.ok(notes.indexOf('## 1.0.1') < notes.indexOf('## 1.0.0'))
   assert.match(notes.slice(notes.indexOf('## 1.0.1'), notes.indexOf('## 1.0.0')), /A two/)
   assert.doesNotMatch(notes, /B one|5\.0\.0/)
+})
+
+// --- the pre-3.0.0 root file ------------------------------------------------
+
+test('a leftover RELEASES-<name>.md is named with the git mv, when the new file is missing', () => {
+  const { dir, git, commit } = monorepo()
+  fs.writeFileSync(path.join(dir, 'RELEASES-a.md'), '# Release Notes\n')
+  git('add', '--', 'RELEASES-a.md')
+  git('commit', '-q', '-m', 'chore: old notes')
+  commit('packages/a/x.js', note('feat', 'a', 'A one'))
+
+  const r = generate(dir, '--package', 'a', '1.0.0')
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /RELEASES-a\.md exists, but a's notes now default to packages\/a\/RELEASES\.md/)
+  assert.match(r.out, /git mv RELEASES-a\.md packages\/a\/RELEASES\.md/)
+  assert.match(r.out, /set packages\.a\.releasesFile to "RELEASES-a\.md"/)
+})
+
+test('no leftover file, the file already moved, or an explicit releasesFile — stays silent', () => {
+  // Nothing at the old path.
+  let repo = monorepo()
+  repo.commit('packages/a/x.js', note('feat', 'a', 'A one'))
+  assert.doesNotMatch(generate(repo.dir, '--package', 'a', '1.0.0').out, /now default to/)
+
+  // Both present: the move already happened and the old file is kept on purpose.
+  repo = monorepo()
+  fs.writeFileSync(path.join(repo.dir, 'RELEASES-a.md'), 'old\n')
+  repo.commit('packages/a/RELEASES.md', 'chore: moved notes')
+  repo.commit('packages/a/x.js', note('feat', 'a', 'A one'))
+  assert.doesNotMatch(generate(repo.dir, '--package', 'a', '1.0.0').out, /now default to/)
+
+  // releasesFile set: the old default no longer applies to this package.
+  repo = monorepo({ packages: { a: { ...PACKAGES.a, releasesFile: 'RELEASES-a.md' }, b: PACKAGES.b } })
+  fs.writeFileSync(path.join(repo.dir, 'RELEASES-a.md'), '# Release Notes\n')
+  repo.commit('packages/a/x.js', note('feat', 'a', 'A one'))
+  const r = generate(repo.dir, '--package', 'a', '1.0.0')
+  assert.doesNotMatch(r.out, /now default to/)
+  assert.match(read(repo.dir, 'RELEASES-a.md'), /A one/)
+})
+
+test('a configured file in a folder not yet made is written, folder and all', () => {
+  const packages = { a: { paths: ['packages/a/**'], releasesFile: 'docs/a/NOTES.md', changelogFile: 'docs/a/LOG.md' } }
+  const { dir, commit } = monorepo({ packages })
+  commit('packages/a/x.js', note('feat', 'a', 'A one'))
+  assert.strictEqual(generate(dir, '--package', 'a', '1.0.0').status, 0)
+  assert.strictEqual(changelog(dir, '--package', 'a', '1.0.0').status, 0)
+  assert.match(read(dir, 'docs/a/NOTES.md'), /A one/)
+  assert.match(read(dir, 'docs/a/LOG.md'), /A one/)
 })
 
 // --- generate-changelog --package -------------------------------------------
@@ -435,7 +504,7 @@ test("changelog --package writes only that package's commits, from its own serie
   assert.strictEqual(r.status, 0, r.out)
   assert.match(r.out, /a@1\.0\.0\.\.HEAD/)
   assert.match(r.out, /1 commit\(s\) match no configured package/)
-  const log = read(dir, 'CHANGELOG-a.md')
+  const log = read(dir, 'packages/a/CHANGELOG.md')
   assert.match(log, /## \[1\.1\.0\]/)
   assert.match(log, /A two/)
   assert.match(log, /Shared fix/)
@@ -477,7 +546,7 @@ test('changelog --package --retro pairs that package’s tags only', () => {
 
   const r = changelog(dir, '--package', 'a', '--retro')
   assert.strictEqual(r.status, 0, r.out)
-  const log = read(dir, 'CHANGELOG-a.md')
+  const log = read(dir, 'packages/a/CHANGELOG.md')
   assert.ok(log.indexOf('## [1.0.1]') < log.indexOf('## [1.0.0]'))
   assert.match(log.slice(log.indexOf('## [1.0.1]'), log.indexOf('## [1.0.0]')), /A two/)
   assert.doesNotMatch(log, /B one|5\.0\.0/)

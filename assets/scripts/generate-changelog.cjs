@@ -11,8 +11,8 @@
  * filename-agnostic and unit-testable on their own.
  */
 
-const { readFileSync, writeFileSync } = require('node:fs')
-const { join } = require('node:path')
+const { mkdirSync, readFileSync, writeFileSync } = require('node:fs')
+const { dirname, join } = require('node:path')
 
 const {
   DEFAULT_SCHEME,
@@ -35,6 +35,15 @@ const {
 const { loadConfig, packageWalk, takePackageArg, refuseUnknownFlags } = require('./lib/config.cjs')
 
 const DEFAULT_FILE = 'CHANGELOG.md'
+
+/**
+ * Write the generated file, making its directory first: a package's file
+ * defaults to `<dir>/…`, and a configured path may name a folder not yet made.
+ */
+function writeOutput(path, content) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, content, 'utf-8')
+}
 
 function categorizeCommits(commits) {
   const categories = {
@@ -244,7 +253,7 @@ function updateChangelog(newVersion, options = {}) {
     return
   }
 
-  writeFileSync(changelogPath, changelogContent, 'utf-8')
+  writeOutput(changelogPath, changelogContent)
   console.log(`✅ Updated ${file} with version ${newVersion} (${range})`)
 }
 
@@ -323,7 +332,7 @@ function retroFillChangelog(count, options = {}) {
   }
 
   if (updated > 0) {
-    writeFileSync(changelogPath, changelogContent, 'utf-8')
+    writeOutput(changelogPath, changelogContent)
     console.log(`✅ Retro-filled ${updated} release(s) into ${file}`)
   }
 }

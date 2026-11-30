@@ -20,7 +20,9 @@
  * Two modes, chosen by the first argument:
  *   - a package from `skittership.config.json` → `packages` (it needs `dir`):
  *     this script does the release itself, because a workspace package has no
- *     `npm version` of its own. Tag `<tagPrefix><version>`.
+ *     `npm version` of its own. It writes the package's CHANGELOG (when
+ *     `changelog.enabled`) and RELEASES, commits them with the manifest, and
+ *     tags `<tagPrefix><version>`.
  *   - anything else: the root package, through the project's own
  *     `<pm> version`, so its version hook (CHANGELOG, RELEASES, the index
  *     guard) runs exactly as it always has.
@@ -128,11 +130,18 @@ function buildPlan(ctx) {
   }
 
   if (mode === 'package') {
-    const paths = [ctx.manifest, ctx.releasesFile]
+    const paths = [ctx.manifest, ctx.releasesFile, ...(ctx.changelogFile ? [ctx.changelogFile] : [])]
     // The bump and the notes come first, so the tests and hooks run against
     // exactly the tree that is about to be committed.
     const write = []
     if (ctx.needsBump) write.push({ kind: 'bump', cmd: `set ${ctx.manifest} version → ${version}` })
+    if (ctx.changelogFile) {
+      write.push({
+        kind: 'run',
+        cmd: `node scripts/generate-changelog.cjs --package ${name} ${version}`,
+        argv: ['node', 'scripts/generate-changelog.cjs', '--package', name, version],
+      })
+    }
     write.push({
       kind: 'run',
       cmd: `node scripts/generate-releases.cjs --package ${name} ${version}`,
@@ -318,6 +327,8 @@ function gather(dir, opts) {
       baseTag: nearestAncestorTag('HEAD', pkg.scheme),
       manifest,
       releasesFile: pkg.releasesFile,
+      // null when the project switched the changelog off: no step, no path.
+      changelogFile: config.changelog.enabled ? pkg.changelogFile : null,
     }
   }
 
@@ -373,9 +384,10 @@ function restoreHint(dir, ctx) {
   if (ctx.mode !== 'package') return null
   const tracked = (file) => tryGit(dir, 'ls-files', '--error-unmatch', '--', file) !== null
   const cmds = []
-  const checkout = [ctx.manifest, ctx.releasesFile].filter(tracked)
+  const written = [ctx.releasesFile, ...(ctx.changelogFile ? [ctx.changelogFile] : [])]
+  const checkout = [ctx.manifest, ...written].filter(tracked)
   if (checkout.length) cmds.push(`git checkout -- ${checkout.join(' ')}`)
-  if (!tracked(ctx.releasesFile)) cmds.push(`rm ${ctx.releasesFile}`)
+  for (const file of written) if (!tracked(file)) cmds.push(`rm ${file}`)
   return cmds
 }
 

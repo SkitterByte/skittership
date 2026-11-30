@@ -18,8 +18,8 @@
  *     "versionHook": true,
  *     "hotfix":    { "branchPrefix": "hotfix/" },
  *     "packages":  { "<name>": { "tagPrefix": "<name>@", "paths": ["packages/x/**"],
- *                                "releasesFile": "RELEASES-<name>.md",
- *                                "changelogFile": "CHANGELOG-<name>.md",
+ *                                "releasesFile": "<dir>/RELEASES.md",
+ *                                "changelogFile": "<dir>/CHANGELOG.md",
  *                                "productName": "<name>", "dir": "packages/x",
  *                                "npm": "@scope/x" } },
  *     "excludePaths": ["services/**"],
@@ -40,7 +40,9 @@
  * before it will cut a `-hotfix.N` version.
  *
  * `packages` is opt-in: one entry per separately-tagged package in a monorepo,
- * read only when a generator is run with `--package <name>`. Every field is
+ * read only when a generator is run with `--package <name>`. Its files default
+ * to `<dir>/RELEASES.md` and `<dir>/CHANGELOG.md`, or `RELEASES-<name>.md` and
+ * `CHANGELOG-<name>.md` at the root when it has no `dir`. Every field is
  * optional. It is validated here but kept exactly as written (`null` when
  * absent), so `init`/`update` write it back unchanged; `resolvePackage` fills
  * in the defaults at the point of use.
@@ -157,13 +159,19 @@ function resolvePackage(config, name) {
   const entry = config.packages && Object.hasOwn(config.packages, name) ? config.packages[name] : null
   if (!entry) return null
   const tagPrefix = entry.tagPrefix || `${name}@`
+  // A package with a `dir` keeps its files beside its package.json; without
+  // one there is nowhere of its own, so they sit at the root under its name.
+  const dir = entry.dir ? entry.dir.replace(/\/+$/, '') : null
   return {
     name,
     tagPrefix,
     scheme: tagScheme(tagPrefix),
     paths: entry.paths || null,
-    releasesFile: entry.releasesFile || `RELEASES-${name}.md`,
-    changelogFile: entry.changelogFile || `CHANGELOG-${name}.md`,
+    releasesFile: entry.releasesFile || (dir ? `${dir}/RELEASES.md` : `RELEASES-${name}.md`),
+    changelogFile: entry.changelogFile || (dir ? `${dir}/CHANGELOG.md` : `CHANGELOG-${name}.md`),
+    // Where the notes went before 3.0.0, when `dir` did not move them: only
+    // set when this package's notes would now land somewhere else.
+    legacyReleasesFile: !entry.releasesFile && dir ? `RELEASES-${name}.md` : null,
     productName: entry.productName || name,
     dir: entry.dir || null,
     npm: entry.npm || null,

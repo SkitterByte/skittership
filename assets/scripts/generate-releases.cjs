@@ -31,8 +31,8 @@
  */
 
 const { execFileSync } = require('node:child_process')
-const { existsSync, readFileSync, writeFileSync } = require('node:fs')
-const { basename, join } = require('node:path')
+const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs')
+const { basename, dirname, join } = require('node:path')
 
 const {
   DEFAULT_SCHEME,
@@ -68,6 +68,15 @@ const BUCKET_ORDER = ['Action required', 'New', 'Improved', 'Fixed']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 const DEFAULT_FILE = 'RELEASES.md'
+
+/**
+ * Write the generated file, making its directory first: a package's file
+ * defaults to `<dir>/…`, and a configured path may name a folder not yet made.
+ */
+function writeOutput(path, content) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, content, 'utf-8')
+}
 
 /** A line that looks like a footer key: `Key: ` (stops note continuation). */
 const FOOTER_KEY = /^[A-Za-z][\w-]*:\s/
@@ -493,7 +502,7 @@ function writeRelease(newVersion, options, orphans) {
     console.log(`No Release-Note footers found since last tag — skipping ${file} update`)
     // Ensure the artifact exists so a version hook's downstream steps have a
     // file to act on even on a release with no user-facing notes.
-    if (!existsSync(releasesPath) || synced > 0) writeFileSync(releasesPath, content, 'utf-8')
+    if (!existsSync(releasesPath) || synced > 0) writeOutput(releasesPath, content)
     return
   }
 
@@ -527,7 +536,7 @@ function writeRelease(newVersion, options, orphans) {
     return
   }
 
-  writeFileSync(releasesPath, content, 'utf-8')
+  writeOutput(releasesPath, content)
   if (notes.length === 0) {
     console.log(`✅ Updated ${file} with version ${newVersion} (no user-facing notes, ${range})`)
   } else {
@@ -618,9 +627,27 @@ function retroFillReleases(count, options = {}) {
   }
 
   if (updated > 0) {
-    writeFileSync(releasesPath, content, 'utf-8')
+    writeOutput(releasesPath, content)
     console.log(`✅ Retro-filled ${updated} release(s) into ${file}`)
   }
+}
+
+/**
+ * Before 3.0.0 a package's notes defaulted to `RELEASES-<name>.md` at the root
+ * even when it had a `dir`; now they default to `<dir>/RELEASES.md`. Warn when
+ * the old file is there and the new one is not, so the history is moved
+ * rather than started again. It never refuses: the old file may be kept on
+ * purpose, and the fix is the user's choice of two.
+ */
+function warnLegacyFile(pkg) {
+  const legacy = pkg.legacyReleasesFile
+  if (!legacy || !existsSync(join(process.cwd(), legacy))) return
+  if (existsSync(join(process.cwd(), pkg.releasesFile))) return
+  console.warn(
+    `⚠️  ${legacy} exists, but ${pkg.name}'s notes now default to ${pkg.releasesFile}.\n` +
+      `   Move it to keep its history:  git mv ${legacy} ${pkg.releasesFile}\n` +
+      `   or keep the old path:          set packages.${pkg.name}.releasesFile to "${legacy}"`,
+  )
 }
 
 const USAGE = 'Usage: generate-releases.cjs [--package <name>] [--range <from>..<to>] [version | --retro [count]]'
@@ -680,6 +707,7 @@ function main(argv) {
       process.exit(1)
     }
     const { pkg, attribution } = walk
+    warnLegacyFile(pkg)
     options = {
       ...options,
       file: pkg.releasesFile,

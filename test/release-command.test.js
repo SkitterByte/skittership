@@ -46,7 +46,7 @@ test('nextVersion: keywords, an explicit version, equal allowed, downgrade refus
 
 // --- fixture monorepo ---------------------------------------------------------
 
-function repo({ release = {}, packages, rootPkg, remote = false } = {}) {
+function repo({ release = {}, packages, rootPkg, remote = false, changelog } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'skittership-release-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim()
   git('init', '-q', '-b', 'main', '.')
@@ -63,6 +63,7 @@ function repo({ release = {}, packages, rootPkg, remote = false } = {}) {
     path.join(dir, 'skittership.config.json'),
     JSON.stringify({
       version: 1,
+      ...(changelog ? { changelog } : {}),
       packages: packages || { api: { dir: 'packages/api', paths: ['packages/api/**'] } },
       release: { test: 'node -e "process.exit(0)"', ...release },
     }),
@@ -131,16 +132,36 @@ test('--yes cuts a package release: bump, notes, one commit of those files, anno
   const r = release(dir, ['api', 'minor', '--yes'])
   assert.strictEqual(r.status, 0, r.out)
   assert.strictEqual(versionOf(dir), '1.1.0')
-  assert.match(fs.readFileSync(path.join(dir, 'RELEASES-api.md'), 'utf8'), /## 1\.1\.0 — [\s\S]*a thing/)
+  assert.match(fs.readFileSync(path.join(dir, 'packages/api/RELEASES.md'), 'utf8'), /## 1\.1\.0 — [\s\S]*a thing/)
+  assert.match(fs.readFileSync(path.join(dir, 'packages/api/CHANGELOG.md'), 'utf8'), /## \[1\.1\.0\][\s\S]*a thing/)
   assert.strictEqual(git('log', '-1', '--format=%s'), 'chore(release): api@1.1.0')
   assert.deepStrictEqual(
     git('show', '--name-only', '--format=', 'HEAD').split('\n').sort(),
-    ['RELEASES-api.md', 'packages/api/package.json'],
+    ['packages/api/CHANGELOG.md', 'packages/api/RELEASES.md', 'packages/api/package.json'],
   )
   assert.strictEqual(git('cat-file', '-t', 'api@1.1.0'), 'tag')
   assert.strictEqual(git('rev-parse', 'api@1.1.0^{commit}'), git('rev-parse', 'HEAD'))
   assert.strictEqual(git('status', '--porcelain'), '')
   assert.match(r.out, /Next, one tag per push/)
+})
+
+test('the plan writes the package changelog before its notes, and commits both', () => {
+  const { dir, commit } = repo()
+  commit('packages/api/a.js', 'feat(api): a')
+  const r = release(dir, ['api', 'minor'])
+  assert.strictEqual(r.status, 0, r.out)
+  const changelogAt = r.out.indexOf('node scripts/generate-changelog.cjs --package api 1.1.0')
+  assert.ok(changelogAt >= 0, r.out)
+  assert.ok(changelogAt < r.out.indexOf('node scripts/generate-releases.cjs --package api 1.1.0'), r.out)
+  assert.match(r.out, /git commit -m "chore\(release\): api@1\.1\.0" -- .*packages\/api\/CHANGELOG\.md/)
+})
+
+test('with the changelog switched off, the plan has no changelog step or path — stays silent', () => {
+  const { dir, commit } = repo({ changelog: { enabled: false } })
+  commit('packages/api/a.js', 'feat(api): a')
+  const r = release(dir, ['api', 'minor'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.doesNotMatch(r.out, /generate-changelog|CHANGELOG/)
 })
 
 test('preTag hooks run with the release in their environment', () => {
@@ -180,9 +201,14 @@ test('red tests stop the release and name how to put the files back', () => {
   assertNothingCut(r, git, head)
   assert.match(r.out, /failed \(exit 3\)/)
   assert.match(r.out, /git checkout -- packages\/api\/package\.json/)
-  assert.match(r.out, /rm RELEASES-api\.md/)
+  assert.match(r.out, /rm packages\/api\/RELEASES\.md/)
+  assert.match(r.out, /rm packages\/api\/CHANGELOG\.md/)
   // The hint is runnable: after it, the tree is clean again.
-  execFileSync('sh', ['-c', 'git checkout -- packages/api/package.json && rm RELEASES-api.md'], { cwd: dir })
+  execFileSync(
+    'sh',
+    ['-c', 'git checkout -- packages/api/package.json && rm packages/api/RELEASES.md packages/api/CHANGELOG.md'],
+    { cwd: dir },
+  )
   assert.strictEqual(git('status', '--porcelain'), '')
 })
 
