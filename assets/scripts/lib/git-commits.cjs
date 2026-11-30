@@ -255,14 +255,19 @@ const SAFE_PREFIX = /^[A-Za-z0-9@._/-]+$/
  * and they must agree on which tags are this scheme's. They part ways when a
  * prefix ends in a letter or digit: `pkg[0-9]*` also matches `pkg2@1.0.0`, a
  * sibling's tag, which `versionOf` rejects. So a package prefix must end in a
- * separator (`@ - _ / .`); the default `v` is exempt because `v` followed by a
- * digit is the whole of that scheme.
+ * separator (`@ - _ / .`), optionally followed by one `v` (`tendering-v`,
+ * `api/v`: release-please's and Go's monorepo shapes). The `v` is safe for the
+ * same reason the default is: digits must follow it at once, and a sibling
+ * would need a prefix starting `<prefix><digit>`, which no separator rule
+ * stops anyway. The default `v` is exempt because `v` followed by a digit is
+ * the whole of that scheme.
  */
 function tagScheme(prefix = 'v') {
   if (prefix === 'v') return DEFAULT_SCHEME
-  if (typeof prefix !== 'string' || !SAFE_PREFIX.test(prefix) || !/[@\-_/.]$/.test(prefix)) {
+  if (typeof prefix !== 'string' || !SAFE_PREFIX.test(prefix) || !/[@\-_/.]v?$/.test(prefix)) {
     throw new Error(
-      `tag prefix ${JSON.stringify(prefix)} must be letters, digits or @._/- and end in one of @-_/.`,
+      `tag prefix ${JSON.stringify(prefix)} must be letters, digits or @._/- and end in one of @-_/. ` +
+        '(optionally followed by v)',
     )
   }
   const re = new RegExp(`^${escapeRegex(prefix)}(\\d+\\.\\d+\\.\\d+.*)$`)

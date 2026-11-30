@@ -133,7 +133,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 
 | # | Phase | Status | File |
 |---|-------|--------|------|
-| 1 | `<sep>v` tag prefixes | ⬜ | [01-v-tag-prefix.md](01-v-tag-prefix.md) |
+| 1 | `<sep>v` tag prefixes | ✅ | [01-v-tag-prefix.md](01-v-tag-prefix.md) |
 | 2 | Root `excludePaths` in both generators | ⬜ | [02-exclude-paths.md](02-exclude-paths.md) |
 | 3 | `generate-changelog --package` + unknown-flag refusal | ⬜ | [03-changelog-package.md](03-changelog-package.md) |
 | 4 | `<dir>/` file defaults (breaking) + `release.cjs` changelog | ⬜ | [04-dir-defaults-release.md](04-dir-defaults-release.md) |

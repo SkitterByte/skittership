@@ -164,7 +164,7 @@ node scripts/generate-releases.cjs --package api --retro  # backfill api's own t
 
 | Field | Default | Does |
 |-------|---------|------|
-| `tagPrefix` | `<name>@` | The package's tags are `<tagPrefix><version>`. Must end in `@ - _ / .`, so one package's tags can never match another's |
+| `tagPrefix` | `<name>@` | The package's tags are `<tagPrefix><version>`. Must end in `@ - _ / .`, optionally followed by `v` (`web-v` → `web-v7.0.3`, `api/v` → `api/v2.1.0`), so one package's tags can never match another's or the root's `v*` |
 | `paths` | every commit | Globs (`**`, `*`, `?`) over changed files. A commit belongs to **every** package one of its files matches, so a shared library's change appears in each package that lists it. A path with no wildcard covers everything beneath it |
 | `releasesFile` | `RELEASES-<name>.md` | Where that package's notes go |
 | `productName` | `<name>` | The name in that file's header |

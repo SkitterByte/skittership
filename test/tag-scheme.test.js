@@ -58,6 +58,32 @@ test('a prefix that does not end in a separator is refused', () => {
   assert.throws(() => tagScheme('pkg2'), /must .* end in one of/)
 })
 
+test('a separator followed by v is a valid prefix: <component>-v<version>', () => {
+  // release-please's monorepo shape (`api-v1.2.3`) and Go's (`api/v1.2.3`).
+  for (const prefix of ['tendering-v', 'api/v', 'x_v', 'x.v', 'x@v']) {
+    const s = tagScheme(prefix)
+    assert.strictEqual(s.tagFor('1.2.3'), `${prefix}1.2.3`)
+    assert.strictEqual(s.versionOf(`${prefix}1.2.3`), '1.2.3')
+    assert.strictEqual(s.versionOf(`${prefix}1.2.3-hotfix.1`), '1.2.3-hotfix.1')
+    assert.strictEqual(s.describeMatch, `--match "${prefix}[0-9]*.[0-9]*.[0-9]*"`)
+  }
+})
+
+test("a -v prefix and the default scheme never claim each other's tags", () => {
+  const s = tagScheme('tendering-v')
+  assert.strictEqual(s.versionOf('v1.2.3'), null)
+  assert.strictEqual(s.versionOf('1.2.3'), null)
+  assert.strictEqual(s.versionOf('tendering-1.2.3'), null)
+  assert.strictEqual(DEFAULT_SCHEME.versionOf('tendering-v1.2.3'), null)
+})
+
+test('a v not preceded by a separator, or followed by more, is still refused', () => {
+  assert.throws(() => tagScheme('xv'), /must .* end in one of/)
+  assert.throws(() => tagScheme('x-v2'), /must .* end in one of/)
+  assert.throws(() => tagScheme('x-vv'), /must .* end in one of/)
+  assert.throws(() => tagScheme('x-V'), /must .* end in one of/)
+})
+
 test('a prefix that would need shell quoting is refused', () => {
   assert.throws(() => tagScheme('pkg"; rm -rf /;@'), /must be letters/)
   assert.throws(() => tagScheme('a b@'), /must be letters/)
@@ -148,4 +174,32 @@ test('a package whose tags exist but none is an ancestor still refuses', () => {
      catch (e) { console.log(JSON.stringify({ code: e.code })) }`,
   )
   assert.strictEqual(out.code, 'NO_BASE_TAG')
+})
+
+test('v* and tendering-v* tags in one repo: each scheme bases on its own, both directions', () => {
+  const { dir, git, commit } = monorepo()
+  commit('feat: root first')
+  git('tag', 'v1.0.0')
+  commit('feat: tendering first')
+  git('tag', 'tendering-v0.1.0')
+  commit('feat: root second')
+  git('tag', 'v1.1.0')
+  commit('feat: tendering second')
+  git('tag', 'tendering-v0.2.0')
+  commit('feat: next')
+
+  const out = probe(
+    dir,
+    `const t = g.tagScheme('tendering-v');
+     console.log(JSON.stringify({
+       rootBase: g.nearestAncestorTag('HEAD'),
+       pkgBase: g.nearestAncestorTag('HEAD', t),
+       rootTags: g.getAllVersionTags(),
+       pkgTags: g.getAllVersionTags(t),
+     }))`,
+  )
+  assert.strictEqual(out.rootBase, 'v1.1.0')
+  assert.strictEqual(out.pkgBase, 'tendering-v0.2.0')
+  assert.deepStrictEqual(out.rootTags, ['v1.1.0', 'v1.0.0'])
+  assert.deepStrictEqual(out.pkgTags, ['tendering-v0.2.0', 'tendering-v0.1.0'])
 })

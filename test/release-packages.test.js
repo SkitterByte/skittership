@@ -60,6 +60,7 @@ test('a malformed package entry refuses, naming the package and field', () => {
     [{ a: { paths: 'packages/a' } }, /packages\.a\.paths must be a non-empty array/],
     [{ a: { releasesFile: '' } }, /packages\.a\.releasesFile must be a non-empty string/],
     [{ a: { tagPrefix: 'a' } }, /packages\.a\.tagPrefix: .*end in one of/],
+    [{ a: { tagPrefix: 'a-v2' } }, /packages\.a\.tagPrefix: .*end in one of/],
   ]
   for (const [packages, message] of cases) {
     assert.throws(() => loadConfig(configIn({ packages })), message)
@@ -248,6 +249,29 @@ test('--package with no packages configured refuses', () => {
   const r = generate(dir, '--package', 'a', '1.0.0')
   assert.strictEqual(r.status, 1)
   assert.match(r.out, /configures no packages/)
+})
+
+test('tagPrefix "<name>-v": --package bases on its own -v tag, and the root never does', () => {
+  const packages = { tendering: { tagPrefix: 'tendering-v', paths: ['services/tendering/**'] } }
+  const { dir, git, commit } = monorepo({ packages })
+  commit('services/tendering/a.md', note('feat', 'tenders', 'Tendering one'))
+  git('tag', 'tendering-v0.1.0')
+  commit('src/a.ts', note('feat', 'reqs', 'Reqs one'))
+  git('tag', 'v1.0.0')
+  commit('services/tendering/b.md', note('feat', 'tenders', 'Tendering two'))
+  commit('src/b.ts', note('feat', 'reqs', 'Reqs two'))
+
+  const pkg = generate(dir, '--package', 'tendering', '0.2.0')
+  assert.strictEqual(pkg.status, 0, pkg.out)
+  assert.match(pkg.out, /tendering-v0\.1\.0\.\.HEAD/)
+  const notes = read(dir, 'RELEASES-tendering.md')
+  assert.match(notes, /Tendering two/)
+  assert.doesNotMatch(notes, /Tendering one|Reqs/)
+
+  const root = generate(dir, '1.1.0')
+  assert.strictEqual(root.status, 0, root.out)
+  assert.match(root.out, /v1\.0\.0\.\.HEAD/)
+  assert.doesNotMatch(root.out, /tendering-v/)
 })
 
 test('without --package, a configured packages map changes nothing', () => {
