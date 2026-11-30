@@ -78,13 +78,9 @@ test('--retro with an invalid count is still a usage error', () => {
       code = err.status
       stderr = err.stderr
     }
-    // '-3' parses as a flag-shaped token, so it falls through to "all tags"
-    // rather than erroring — assert only that it never silently misreads a count.
-    if (bad === '-3') {
-      assert.strictEqual(code, 0, '-3 treated as absent count')
-    } else {
-      assert.strictEqual(code, 1, `${bad} rejected`)
-      assert.match(stderr, /Usage:/)
-    }
+    // '-3' is flag-shaped, so it is refused as an unknown option rather than
+    // read as a count. Either way it is a usage error, never a misread count.
+    assert.strictEqual(code, 1, `${bad} rejected`)
+    assert.match(stderr, /Usage:/)
   }
 })

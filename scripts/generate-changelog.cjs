@@ -32,7 +32,7 @@ const {
   selectCommits,
   reportExcluded,
 } = require('./lib/git-commits.cjs')
-const { loadConfig } = require('./lib/config.cjs')
+const { loadConfig, packageWalk, takePackageArg, refuseUnknownFlags } = require('./lib/config.cjs')
 
 const DEFAULT_FILE = 'CHANGELOG.md'
 
@@ -113,12 +113,13 @@ function generateChangelogSection(version, date, categories) {
   return sections.join('\n')
 }
 
-function getCurrentVersion() {
+function getCurrentVersion(dir = '.') {
+  const file = join(process.cwd(), dir, 'package.json')
   try {
-    const packageJson = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf-8'))
+    const packageJson = JSON.parse(readFileSync(file, 'utf-8'))
     return packageJson.version
   } catch {
-    console.error('Error reading package.json')
+    console.error(dir === '.' ? 'Error reading package.json' : `Error reading ${join(dir, 'package.json')}`)
     process.exit(1)
   }
 }
@@ -188,6 +189,16 @@ function readChangelog(path) {
   }
 }
 
+/**
+ * Under `--package`, a count of the commits no configured package claims. The
+ * release notes list such commits by subject because each carries a user-facing
+ * sentence; a changelog entry does not, so a count says enough.
+ */
+function reportUnclaimed(selected, attribution, label = '') {
+  if (!attribution || attribution.kind !== 'package' || selected.orphans.length === 0) return
+  console.log(`  ${label}${selected.orphans.length} commit(s) match no configured package and were not included`)
+}
+
 function updateChangelog(newVersion, options = {}) {
   const file = options.file || DEFAULT_FILE
   const scheme = options.scheme || DEFAULT_SCHEME
@@ -204,6 +215,7 @@ function updateChangelog(newVersion, options = {}) {
   })
   const selected = selectCommits(walked, attribution)
   reportExcluded(selected, attribution)
+  reportUnclaimed(selected, attribution)
   const commits = selected.lines.map(parseCommit).filter((commit) => commit !== null)
 
   if (commits.length === 0) {
@@ -284,6 +296,7 @@ function retroFillChangelog(count, options = {}) {
       attribution,
     )
     reportExcluded(selected, attribution, `${tag}: `)
+    reportUnclaimed(selected, attribution, `${tag}: `)
     const commits = selected.lines.map(parseCommit).filter((c) => c !== null)
 
     if (commits.length === 0) {
@@ -335,11 +348,29 @@ function takeRangeArg(args, usage) {
   }
 }
 
+const USAGE = 'Usage: generate-changelog.cjs [--package <name>] [--range <from>..<to>] [version | --retro [count]]'
+
+/** A command-line mistake: say what, show the usage, and exit having written nothing. */
+function refuseUsage(error) {
+  if (error.code !== 'USAGE') throw error
+  console.error(`\n✖ ${error.message}\n  ${USAGE}\n`)
+  process.exit(1)
+}
+
 function main(argv) {
-  const { range, rest: args } = takeRangeArg(
-    argv.slice(2),
-    'Usage: generate-changelog.cjs --range <from>..<to> [version]',
-  )
+  let packageName
+  let afterPackage
+  try {
+    ;({ name: packageName, rest: afterPackage } = takePackageArg(argv.slice(2)))
+  } catch (error) {
+    refuseUsage(error)
+  }
+  const { range, rest: args } = takeRangeArg(afterPackage, USAGE)
+  try {
+    refuseUnknownFlags(args, ['--retro'])
+  } catch (error) {
+    refuseUsage(error)
+  }
 
   let config
   try {
@@ -356,7 +387,23 @@ function main(argv) {
 
   const options = { file: config.changelog.file }
   if (range) options.range = range
-  if (config.excludePaths) options.attribution = exclusionFor(config.excludePaths)
+  let versionDir = '.'
+  if (packageName) {
+    let walk
+    try {
+      walk = packageWalk(config, packageName)
+    } catch (error) {
+      if (error.code !== 'USAGE') throw error
+      console.error(`✖ ${error.message}`)
+      process.exit(1)
+    }
+    options.file = walk.pkg.changelogFile
+    options.scheme = walk.pkg.scheme
+    options.attribution = walk.attribution
+    versionDir = walk.pkg.dir
+  } else if (config.excludePaths) {
+    options.attribution = exclusionFor(config.excludePaths)
+  }
   const retroIdx = args.indexOf('--retro')
 
   if (retroIdx >= 0) {
@@ -374,7 +421,17 @@ function main(argv) {
     }
     retroFillChangelog(count, options)
   } else {
-    const version = args[0] || getCurrentVersion()
+    let version = args[0]
+    if (!version) {
+      if (!versionDir) {
+        console.error(
+          `✖ --package ${packageName}: pass the version, or set packages.${packageName}.dir ` +
+            'so it can be read from that package.json',
+        )
+        process.exit(1)
+      }
+      version = getCurrentVersion(versionDir)
+    }
     try {
       updateChangelog(version, options)
     } catch (error) {

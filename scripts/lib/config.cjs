@@ -19,6 +19,7 @@
  *     "hotfix":    { "branchPrefix": "hotfix/" },
  *     "packages":  { "<name>": { "tagPrefix": "<name>@", "paths": ["packages/x/**"],
  *                                "releasesFile": "RELEASES-<name>.md",
+ *                                "changelogFile": "CHANGELOG-<name>.md",
  *                                "productName": "<name>", "dir": "packages/x",
  *                                "npm": "@scope/x" } },
  *     "excludePaths": ["services/**"],
@@ -57,7 +58,7 @@
 const { readFileSync } = require('node:fs')
 const { basename, join } = require('node:path')
 
-const { tagScheme } = require('./git-commits.cjs')
+const { attributionFor, tagScheme } = require('./git-commits.cjs')
 
 const SCHEMA_VERSION = 1
 const CONFIG_FILE = 'skittership.config.json'
@@ -105,7 +106,7 @@ function defaultsFor(dir) {
 // A package name ends up in a default tag prefix and a default filename, so it
 // is held to the same character set as a prefix.
 const PACKAGE_NAME = /^[A-Za-z0-9._-]+$/
-const PACKAGE_STRING_FIELDS = ['tagPrefix', 'releasesFile', 'productName', 'dir', 'npm']
+const PACKAGE_STRING_FIELDS = ['tagPrefix', 'releasesFile', 'changelogFile', 'productName', 'dir', 'npm']
 
 function packagesError(message) {
   return new Error(`Invalid ${CONFIG_FILE}: packages${message}`)
@@ -162,6 +163,7 @@ function resolvePackage(config, name) {
     scheme: tagScheme(tagPrefix),
     paths: entry.paths || null,
     releasesFile: entry.releasesFile || `RELEASES-${name}.md`,
+    changelogFile: entry.changelogFile || `CHANGELOG-${name}.md`,
     productName: entry.productName || name,
     dir: entry.dir || null,
     npm: entry.npm || null,
@@ -177,6 +179,54 @@ function validateExcludePaths(globs) {
     throw new Error(`Invalid ${CONFIG_FILE}: excludePaths must be a non-empty array of path globs`)
   }
   return globs
+}
+
+/**
+ * What `--package <name>` walks: the package with its defaults filled in, and
+ * how its commits are attributed among every configured package. Throws,
+ * naming the configured packages, when `name` is not one of them.
+ */
+function packageWalk(config, name) {
+  const pkg = resolvePackage(config, name)
+  if (!pkg) {
+    const known = Object.keys(config.packages || {})
+    throw usageError(
+      known.length
+        ? `No package "${name}" in ${CONFIG_FILE} — configured: ${known.join(', ')}`
+        : `--package ${name}: ${CONFIG_FILE} configures no packages`,
+    )
+  }
+  const packages = Object.keys(config.packages).map((n) => resolvePackage(config, n))
+  return { pkg, attribution: attributionFor(pkg, packages) }
+}
+
+// --- the generators' shared command line -----------------------------------
+// Both generators take the same flags. Kept here rather than in a lib file of
+// their own because every consumer already installs this one.
+
+function usageError(message) {
+  const error = new Error(message)
+  error.code = 'USAGE'
+  return error
+}
+
+/** Pull `--package <name>` out of the arguments, so what remains reads as before. */
+function takePackageArg(args) {
+  const idx = args.indexOf('--package')
+  if (idx < 0) return { name: null, rest: args }
+  const name = args[idx + 1]
+  if (!name || name.startsWith('-')) throw usageError('--package needs a package name')
+  return { name, rest: [...args.slice(0, idx), ...args.slice(idx + 2)] }
+}
+
+/**
+ * Refuse any argument that looks like a flag and is not one of `known`.
+ * Before this, an unknown flag fell through to the version slot and was
+ * written as a section heading (`## --package`).
+ */
+function refuseUnknownFlags(args, known) {
+  const unknown = args.find((a) => a.startsWith('-') && !known.includes(a))
+  if (unknown !== undefined) throw usageError(`unknown option ${unknown}`)
 }
 
 function releaseError(message) {
@@ -321,6 +371,9 @@ function loadConfig(dir = process.cwd()) {
 module.exports = {
   loadConfig,
   resolvePackage,
+  packageWalk,
+  takePackageArg,
+  refuseUnknownFlags,
   DEFAULT_CONFIG,
   DEFAULT_EMPTY_RELEASE,
   SCHEMA_VERSION,

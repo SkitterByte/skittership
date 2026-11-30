@@ -59,6 +59,7 @@ test('a malformed package entry refuses, naming the package and field', () => {
     [{ a: { paths: [] } }, /packages\.a\.paths must be a non-empty array/],
     [{ a: { paths: 'packages/a' } }, /packages\.a\.paths must be a non-empty array/],
     [{ a: { releasesFile: '' } }, /packages\.a\.releasesFile must be a non-empty string/],
+    [{ a: { changelogFile: '' } }, /packages\.a\.changelogFile must be a non-empty string/],
     [{ a: { tagPrefix: 'a' } }, /packages\.a\.tagPrefix: .*end in one of/],
     [{ a: { tagPrefix: 'a-v2' } }, /packages\.a\.tagPrefix: .*end in one of/],
   ]
@@ -418,6 +419,90 @@ test('--package --retro pairs that package’s tags only', () => {
   assert.match(notes.slice(notes.indexOf('## 1.0.1'), notes.indexOf('## 1.0.0')), /A two/)
   assert.doesNotMatch(notes, /B one|5\.0\.0/)
 })
+
+// --- generate-changelog --package -------------------------------------------
+
+test("changelog --package writes only that package's commits, from its own series, to its own file", () => {
+  const { dir, git, commit } = monorepo()
+  commit('packages/a/x.js', 'feat(a): A one')
+  git('tag', 'a@1.0.0')
+  commit('packages/b/x.js', 'feat(b): B one')
+  commit('packages/a/y.js', 'feat(a): A two')
+  commit('packages/common/z.js', 'fix(common): Shared fix')
+  commit('docs/readme.md', 'docs: Unclaimed docs')
+
+  const r = changelog(dir, '--package', 'a', '1.1.0')
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /a@1\.0\.0\.\.HEAD/)
+  assert.match(r.out, /1 commit\(s\) match no configured package/)
+  const log = read(dir, 'CHANGELOG-a.md')
+  assert.match(log, /## \[1\.1\.0\]/)
+  assert.match(log, /A two/)
+  assert.match(log, /Shared fix/)
+  assert.doesNotMatch(log, /A one|B one|Unclaimed docs/)
+  assert.strictEqual(read(dir, 'CHANGELOG.md'), null)
+})
+
+test('changelog --package honours changelogFile and reads the version from dir', () => {
+  const packages = { a: { paths: ['packages/a/**'], dir: 'packages/a', changelogFile: 'packages/a/HISTORY.md' } }
+  const { dir, commit } = monorepo({ packages })
+  fs.mkdirSync(path.join(dir, 'packages/a'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'packages/a/package.json'), JSON.stringify({ name: 'a', version: '2.3.4' }))
+  commit('packages/a/x.js', 'feat(a): A one')
+
+  const r = changelog(dir, '--package', 'a')
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(read(dir, 'packages/a/HISTORY.md'), /2\.3\.4[\s\S]*A one/)
+})
+
+test('changelog --package with no commits claimed prints no unclaimed line — stays silent', () => {
+  // Tagged first, so the fixture's own unclaimed `chore: init` is history.
+  const { dir, git, commit } = monorepo()
+  commit('packages/a/x.js', 'feat(a): A one')
+  git('tag', 'a@1.0.0')
+  commit('packages/a/y.js', 'feat(a): A two')
+  const r = changelog(dir, '--package', 'a', '1.1.0')
+  assert.strictEqual(r.status, 0, r.out)
+  assert.doesNotMatch(r.out, /match no configured package/)
+})
+
+test('changelog --package --retro pairs that package’s tags only', () => {
+  const { dir, git, commit } = monorepo()
+  commit('packages/a/x.js', 'feat(a): A one')
+  git('tag', 'a@1.0.0')
+  commit('packages/b/x.js', 'feat(b): B one')
+  git('tag', 'v5.0.0')
+  commit('packages/a/y.js', 'feat(a): A two')
+  git('tag', 'a@1.0.1')
+
+  const r = changelog(dir, '--package', 'a', '--retro')
+  assert.strictEqual(r.status, 0, r.out)
+  const log = read(dir, 'CHANGELOG-a.md')
+  assert.ok(log.indexOf('## [1.0.1]') < log.indexOf('## [1.0.0]'))
+  assert.match(log.slice(log.indexOf('## [1.0.1]'), log.indexOf('## [1.0.0]')), /A two/)
+  assert.doesNotMatch(log, /B one|5\.0\.0/)
+})
+
+for (const [label, script] of [
+  ['releases', 'generate-releases.cjs'],
+  ['changelog', 'generate-changelog.cjs'],
+]) {
+  test(`${label}: a bare --package, an unknown package or an unknown flag exits non-zero, writing nothing`, () => {
+    const { dir, git, commit } = monorepo()
+    commit('packages/a/x.js', note('feat', 'a', 'A one'))
+    git('tag', 'v1.0.0')
+    commit('packages/a/y.js', note('feat', 'a', 'A two'))
+    const before = fs.readdirSync(dir).sort()
+
+    for (const args of [['--package'], ['--package', '--retro'], ['--package', 'c', '1.1.0'], ['--bogus', '1.1.0'], ['1.1.0', '--packge', 'a']]) {
+      const r = run(script, dir, ...args)
+      assert.strictEqual(r.status, 1, `${args.join(' ')}: ${r.out}`)
+      assert.deepStrictEqual(fs.readdirSync(dir).sort(), before, args.join(' '))
+    }
+    assert.match(run(script, dir, '--bogus', '1.1.0').out, /unknown option --bogus/)
+    assert.match(run(script, dir, '--package').out, /--package needs a package name/)
+  })
+}
 
 // --- init / update carry it through -----------------------------------------
 

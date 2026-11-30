@@ -135,7 +135,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 |---|-------|--------|------|
 | 1 | `<sep>v` tag prefixes | ✅ | [01-v-tag-prefix.md](01-v-tag-prefix.md) |
 | 2 | Root `excludePaths` in both generators | ✅ | [02-exclude-paths.md](02-exclude-paths.md) |
-| 3 | `generate-changelog --package` + unknown-flag refusal | ⬜ | [03-changelog-package.md](03-changelog-package.md) |
+| 3 | `generate-changelog --package` + unknown-flag refusal | ✅ | [03-changelog-package.md](03-changelog-package.md) |
 | 4 | `<dir>/` file defaults (breaking) + `release.cjs` changelog | ⬜ | [04-dir-defaults-release.md](04-dir-defaults-release.md) |
 
 ## Open questions
@@ -152,3 +152,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   (already shipped) rather than a new lib file, so the installer's file list
   is unchanged. `excludePaths` is also carried through `init`/`update`'s
   config rewrite, which otherwise dropped unknown keys.
+- 2026-11-30 — Phase 3: `packageWalk`/`takePackageArg`/`refuseUnknownFlags`
+  live in `lib/config.cjs` rather than a new lib file (several test fixtures
+  copy the lib files by name). `--retro -3` used to be read as "no count" and
+  succeed; it is now refused as an unknown option.

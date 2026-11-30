@@ -41,7 +41,6 @@ const {
   getCommitsBetween,
   getCommitsSinceLastTag,
   getTagDate,
-  attributionFor,
   exclusionFor,
   selectCommits,
   reportExcluded,
@@ -54,7 +53,13 @@ const {
   tagExists,
   VERSION_PATTERN,
 } = require('./lib/git-commits.cjs')
-const { loadConfig, resolvePackage, DEFAULT_EMPTY_RELEASE } = require('./lib/config.cjs')
+const {
+  loadConfig,
+  packageWalk,
+  takePackageArg,
+  refuseUnknownFlags,
+  DEFAULT_EMPTY_RELEASE,
+} = require('./lib/config.cjs')
 const { HOTFIX_TAG, carriedFrom, hotfixTagsBefore, isAncestor, tagTimes } = require('./lib/hotfix-carry.cjs')
 
 // Buckets render in this order within each area.
@@ -309,34 +314,6 @@ function getCurrentVersion(dir = '.') {
 }
 
 /**
- * The options for `--package <name>`: that package's file, product name and
- * tag scheme, plus how its commits are attributed. Exits non-zero, naming the
- * configured packages, when `name` is not one of them.
- */
-function packageOptions(config, name) {
-  const pkg = resolvePackage(config, name)
-  if (!pkg) {
-    const known = Object.keys(config.packages || {})
-    console.error(
-      known.length
-        ? `✖ No package "${name}" in skittership.config.json — configured: ${known.join(', ')}`
-        : `✖ --package ${name}: skittership.config.json configures no packages`,
-    )
-    process.exit(1)
-  }
-  const packages = Object.keys(config.packages).map((n) => resolvePackage(config, n))
-  return {
-    pkg,
-    options: {
-      file: pkg.releasesFile,
-      productName: pkg.productName,
-      scheme: pkg.scheme,
-      attribution: attributionFor(pkg, packages),
-    },
-  }
-}
-
-/**
  * Pull `--range <from>..<to>` out of the arguments, so what remains reads as
  * before. Exits non-zero, having written nothing, on a malformed range or one
  * combined with --retro (which pairs tags itself).
@@ -354,18 +331,6 @@ function takeRangeArg(args, usage) {
     console.error(`\n✖ ${error.message}\n  ${usage}\n`)
     process.exit(1)
   }
-}
-
-/** `--package <name>` is pulled out first, so what remains reads as before. */
-function takePackageArg(args) {
-  const idx = args.indexOf('--package')
-  if (idx < 0) return { name: null, rest: args }
-  const name = args[idx + 1]
-  if (!name || name.startsWith('-')) {
-    console.error('Usage: generate-releases.cjs --package <name> [version | --retro [count]]')
-    process.exit(1)
-  }
-  return { name, rest: [...args.slice(0, idx), ...args.slice(idx + 2)] }
 }
 
 /**
@@ -658,12 +623,29 @@ function retroFillReleases(count, options = {}) {
   }
 }
 
+const USAGE = 'Usage: generate-releases.cjs [--package <name>] [--range <from>..<to>] [version | --retro [count]]'
+
+/** A command-line mistake: say what, show the usage, and exit having written nothing. */
+function refuseUsage(error) {
+  if (error.code !== 'USAGE') throw error
+  console.error(`\n✖ ${error.message}\n  ${USAGE}\n`)
+  process.exit(1)
+}
+
 function main(argv) {
-  const { name: packageName, rest: afterPackage } = takePackageArg(argv.slice(2))
-  const { range, rest: args } = takeRangeArg(
-    afterPackage,
-    'Usage: generate-releases.cjs [--package <name>] --range <from>..<to> [version]',
-  )
+  let packageName
+  let afterPackage
+  try {
+    ;({ name: packageName, rest: afterPackage } = takePackageArg(argv.slice(2)))
+  } catch (error) {
+    refuseUsage(error)
+  }
+  const { range, rest: args } = takeRangeArg(afterPackage, USAGE)
+  try {
+    refuseUnknownFlags(args, ['--retro'])
+  } catch (error) {
+    refuseUsage(error)
+  }
 
   let config
   try {
@@ -689,8 +671,22 @@ function main(argv) {
   if (range) options.range = range
   let versionDir = '.'
   if (packageName) {
-    const { pkg, options: overrides } = packageOptions(config, packageName)
-    options = { ...options, ...overrides }
+    let walk
+    try {
+      walk = packageWalk(config, packageName)
+    } catch (error) {
+      if (error.code !== 'USAGE') throw error
+      console.error(`✖ ${error.message}`)
+      process.exit(1)
+    }
+    const { pkg, attribution } = walk
+    options = {
+      ...options,
+      file: pkg.releasesFile,
+      productName: pkg.productName,
+      scheme: pkg.scheme,
+      attribution,
+    }
     versionDir = pkg.dir
   } else if (config.excludePaths) {
     options.attribution = exclusionFor(config.excludePaths)

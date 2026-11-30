@@ -160,13 +160,19 @@ List the packages in `skittership.config.json` and generate per package:
 node scripts/generate-releases.cjs --package api          # version from packages/api/package.json
 node scripts/generate-releases.cjs --package web 7.1.0
 node scripts/generate-releases.cjs --package api --retro  # backfill api's own tags only
+node scripts/generate-changelog.cjs --package api         # the same, for api's CHANGELOG
 ```
+
+Both generators take `--package` with the same tag series and the same
+attribution, and both refuse an option they do not know rather than reading
+it as the version.
 
 | Field | Default | Does |
 |-------|---------|------|
 | `tagPrefix` | `<name>@` | The package's tags are `<tagPrefix><version>`. Must end in `@ - _ / .`, optionally followed by `v` (`web-v` → `web-v7.0.3`, `api/v` → `api/v2.1.0`), so one package's tags can never match another's or the root's `v*` |
 | `paths` | every commit | Globs (`**`, `*`, `?`) over changed files. A commit belongs to **every** package one of its files matches, so a shared library's change appears in each package that lists it. A path with no wildcard covers everything beneath it |
 | `releasesFile` | `RELEASES-<name>.md` | Where that package's notes go |
+| `changelogFile` | `CHANGELOG-<name>.md` | Where that package's changelog goes (`generate-changelog.cjs --package`) |
 | `productName` | `<name>` | The name in that file's header |
 | `dir` | — | Where the package's `package.json` is, so the version can be left off |
 
@@ -180,9 +186,12 @@ build script). They are left out, and named, because a note dropped in
 silence looks exactly like a note lost. Usually the fix is to remove the
 footer: a change that ships in no package is not user-facing.
 
+A `--package` changelog counts the commits no package claims rather than
+listing them: unlike a release note, a changelog entry carries no sentence a
+user would miss.
+
 Without `--package`, a `packages` map changes nothing: `RELEASES.md`,
-`CHANGELOG.md` and the version hook behave as before. `CHANGELOG.md` stays
-one file; `--package` is for release notes only.
+`CHANGELOG.md` and the version hook behave as before.
 
 **A root product beside separately released ones.** When the root package is
 a product of its own (tagged `v*`) and another lives under `services/`, list
