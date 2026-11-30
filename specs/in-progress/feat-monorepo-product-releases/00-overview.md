@@ -134,7 +134,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 | # | Phase | Status | File |
 |---|-------|--------|------|
 | 1 | `<sep>v` tag prefixes | ✅ | [01-v-tag-prefix.md](01-v-tag-prefix.md) |
-| 2 | Root `excludePaths` in both generators | ⬜ | [02-exclude-paths.md](02-exclude-paths.md) |
+| 2 | Root `excludePaths` in both generators | ✅ | [02-exclude-paths.md](02-exclude-paths.md) |
 | 3 | `generate-changelog --package` + unknown-flag refusal | ⬜ | [03-changelog-package.md](03-changelog-package.md) |
 | 4 | `<dir>/` file defaults (breaking) + `release.cjs` changelog | ⬜ | [04-dir-defaults-release.md](04-dir-defaults-release.md) |
 
@@ -148,3 +148,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   (`chore-tendering-infra-release` phase 4).
 - 2026-11-30 — Decided: `<dir>/` defaults for both per-package files, shipped as
   breaking with a `git mv` instruction (3.0.0).
+- 2026-11-30 — Phase 2: attribution helpers live in `lib/git-commits.cjs`
+  (already shipped) rather than a new lib file, so the installer's file list
+  is unchanged. `excludePaths` is also carried through `init`/`update`'s
+  config rewrite, which otherwise dropped unknown keys.

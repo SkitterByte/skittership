@@ -488,6 +488,74 @@ function globMatcher(pattern) {
   return (file) => re.test(file)
 }
 
+/**
+ * How a package's commits are told apart from the rest, built from the
+ * `packages` config. A commit belongs to every package one of its changed
+ * files matches; a package with no `paths` takes every commit. `null` (no
+ * `--package`) means no attribution at all — the default walk, untouched.
+ */
+function attributionFor(pkg, packages) {
+  const matcherOf = (entry) => {
+    if (!entry.paths) return () => true
+    const globs = entry.paths.map(globMatcher)
+    return (files) => files.some((f) => globs.some((g) => g(f)))
+  }
+  const all = packages.map(matcherOf)
+  return {
+    kind: 'package',
+    own: matcherOf(pkg),
+    any: (files) => all.some((m) => m(files)),
+  }
+}
+
+/**
+ * The root walk's attribution under `excludePaths`: a commit is left out only
+ * when EVERY file it changed is excluded, so a commit touching a shared path
+ * and an excluded one stays in.
+ *
+ * BLIND SPOT: this reads CHANGED PATHS, and a commit with none (an empty
+ * commit) has nothing to judge. That is "cannot tell", so it is kept — which
+ * is what the walk did before `excludePaths` existed.
+ */
+function exclusionFor(globs) {
+  const matchers = globs.map(globMatcher)
+  const excluded = (f) => matchers.some((m) => m(f))
+  return {
+    kind: 'exclude',
+    own: (files) => files.length === 0 || files.some((f) => !excluded(f)),
+    // Nothing the root leaves out is an orphan: excluding it was the point.
+    any: () => true,
+  }
+}
+
+/**
+ * Split walked `{ line, files }` commits into this walk's lines, the commits
+ * it skipped, and the orphans — skipped commits that no configured package
+ * claims either and that `isOrphan(line)` says are worth naming. With no
+ * attribution the walk is untouched and `walked` is plain lines.
+ */
+function selectCommits(walked, attribution, isOrphan = () => true) {
+  if (!attribution) return { lines: walked, skipped: 0, orphans: [] }
+  const lines = []
+  const orphans = []
+  let skipped = 0
+  for (const { line, files } of walked) {
+    if (attribution.own(files)) {
+      lines.push(line)
+      continue
+    }
+    skipped += 1
+    if (!attribution.any(files) && isOrphan(line)) orphans.push(line.split('\0')[1])
+  }
+  return { lines, skipped, orphans }
+}
+
+/** One line for the root walk, only when `excludePaths` left something out. */
+function reportExcluded(selected, attribution, label = '') {
+  if (!attribution || attribution.kind !== 'exclude' || selected.skipped === 0) return
+  console.log(`  ${label}${selected.skipped} commit(s) touching only excludePaths were left out`)
+}
+
 function parseCommit(commitLine) {
   // Split by null character (used as delimiter in git log format)
   const parts = commitLine.split('\0')
@@ -684,6 +752,10 @@ module.exports = {
   nearestAncestorTag,
   getCommitsSinceLastTag,
   globMatcher,
+  attributionFor,
+  exclusionFor,
+  selectCommits,
+  reportExcluded,
   parseRange,
   reconstructCommits,
   reconstructCommitsWithFiles,

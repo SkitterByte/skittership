@@ -184,6 +184,21 @@ Without `--package`, a `packages` map changes nothing: `RELEASES.md`,
 `CHANGELOG.md` and the version hook behave as before. `CHANGELOG.md` stays
 one file; `--package` is for release notes only.
 
+**A root product beside separately released ones.** When the root package is
+a product of its own (tagged `v*`) and another lives under `services/`, list
+what the root does not ship:
+
+```json
+"excludePaths": ["services/**"]
+```
+
+Both generators run without `--package` (and so the version hook) then leave
+out every commit whose changed files **all** match. A commit that also
+touches anything else — a shared `packages/**` library — stays in, so a
+shared change appears in every product that ships it. Each run prints how
+many commits it left out. `--package` runs ignore `excludePaths`: a package
+is chosen by its own `paths`.
+
 **Migrating from a hand-written release-notes script.** If yours chose the
 commits and called `generate-releases.cjs`'s render functions, the
 `packages` map is that script as config: its tag series become `tagPrefix`,
@@ -352,6 +367,7 @@ It refuses, with one line and a non-zero exit, when:
   "versionHook": true,
   "hotfix": { "branchPrefix": "hotfix/" },
   "packages": { "api": { "paths": ["packages/api/**"], "dir": "packages/api" } },
+  "excludePaths": ["services/**"],
   "release": { "staged": true, "preTag": [], "recordedHashes": [] }
 }
 ```
@@ -371,6 +387,11 @@ defaults to `hotfix/`, and `init` writes it only when you change it.
 [Monorepos](#monorepos-one-notes-file-per-package)). `init` and `update` keep
 it exactly as you wrote it; a malformed entry stops the generators with the
 package and field named.
+
+`excludePaths` is optional: globs the default walk (no `--package`) leaves
+out of `CHANGELOG.md` and `RELEASES.md` when a commit touches nothing else
+(see [Monorepos](#monorepos-one-notes-file-per-package)). Kept as written; a
+malformed value stops the generators.
 
 `release` is optional. Its presence installs `npm run release`;
 `release.staged` adds `npm run approve` and `npm run staged`; `release.test`

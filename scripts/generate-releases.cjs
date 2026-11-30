@@ -41,7 +41,10 @@ const {
   getCommitsBetween,
   getCommitsSinceLastTag,
   getTagDate,
-  globMatcher,
+  attributionFor,
+  exclusionFor,
+  selectCommits,
+  reportExcluded,
   compareVersions,
   indexOfOlderSection,
   nearestAncestorTag,
@@ -432,26 +435,7 @@ function syncHotfixSections(content, { end, cutoff, file, scheme, times, timeOf 
 }
 
 /**
- * How a package's commits are told apart from the rest, built from the
- * `packages` config. A commit belongs to every package one of its changed
- * files matches; a package with no `paths` takes every commit. `null` (no
- * `--package`) means no attribution at all — the default walk, untouched.
- */
-function attributionFor(pkg, packages) {
-  const matcherOf = (entry) => {
-    if (!entry.paths) return () => true
-    const globs = entry.paths.map(globMatcher)
-    return (files) => files.some((f) => globs.some((g) => g(f)))
-  }
-  const all = packages.map(matcherOf)
-  return {
-    own: matcherOf(pkg),
-    any: (files) => all.some((m) => m(files)),
-  }
-}
-
-/**
- * Split walked commits into this package's lines and the orphans: commits
+ * Split walked commits into this walk's lines and the orphans: commits
  * carrying a real note that no configured package claims.
  *
  * BLIND SPOT: attribution reads CHANGED PATHS. A user-facing commit that only
@@ -460,17 +444,10 @@ function attributionFor(pkg, packages) {
  * orphans are listed on every run rather than dropped in silence.
  */
 function select(walked, attribution) {
-  if (!attribution) return { lines: walked, orphans: [] }
-  const lines = []
-  const orphans = []
-  for (const { line, files } of walked) {
-    if (attribution.own(files)) lines.push(line)
-    else if (!attribution.any(files)) {
-      const commit = parseCommit(line)
-      if (commit && parseReleaseNote(commit)) orphans.push(line.split('\0')[1])
-    }
-  }
-  return { lines, orphans }
+  return selectCommits(walked, attribution, (line) => {
+    const commit = parseCommit(line)
+    return Boolean(commit && parseReleaseNote(commit))
+  })
 }
 
 function reportOrphans(orphans, label = '') {
@@ -543,6 +520,7 @@ function writeRelease(newVersion, options, orphans) {
     range: options.range || null,
   })
   const selected = select(walked, attribution)
+  reportExcluded(selected, attribution)
   orphans.push(...selected.orphans)
   const notes = notesFor(selected.lines, scopeAreas, carry)
   reportCarried(carry.dropped)
@@ -642,6 +620,7 @@ function retroFillReleases(count, options = {}) {
       attribution,
     )
     reportOrphans(selected.orphans, `${tag}: `)
+    reportExcluded(selected, attribution, `${tag}: `)
     const carry = { end: tag, cutoff: times.get(tag), times, mode: carriedHotfixNotes, dropped: [] }
     const notes = notesFor(selected.lines, scopeAreas, carry)
     reportCarried(carry.dropped, `${tag}: `)
@@ -713,6 +692,8 @@ function main(argv) {
     const { pkg, options: overrides } = packageOptions(config, packageName)
     options = { ...options, ...overrides }
     versionDir = pkg.dir
+  } else if (config.excludePaths) {
+    options.attribution = exclusionFor(config.excludePaths)
   }
   const retroIdx = args.indexOf('--retro')
 

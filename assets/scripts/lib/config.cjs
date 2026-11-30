@@ -21,6 +21,7 @@
  *                                "releasesFile": "RELEASES-<name>.md",
  *                                "productName": "<name>", "dir": "packages/x",
  *                                "npm": "@scope/x" } },
+ *     "excludePaths": ["services/**"],
  *     "release":   { "staged": true, "test": "pnpm test", "preTag": ["<command>"],
  *                    "recordedHashes": [{ "files": ["docs/*.html"],
  *                                         "pattern": "^verified: ([0-9a-f]{7,40})" }] }
@@ -42,6 +43,12 @@
  * optional. It is validated here but kept exactly as written (`null` when
  * absent), so `init`/`update` write it back unchanged; `resolvePackage` fills
  * in the defaults at the point of use.
+ *
+ * `excludePaths` is opt-in: path globs the DEFAULT walk (no `--package`)
+ * leaves out of both CHANGELOG and RELEASES, for a root product sharing a repo
+ * with separately released ones. A commit is left out only when every file it
+ * changed matches; one touching any other path stays in. Kept as written
+ * (`null` when absent), so a config without it walks exactly as before.
  *
  * `release` is opt-in too, and kept as written: its presence installs the
  * release scripts, and `release.staged` the npm staged-publish approver.
@@ -90,6 +97,7 @@ function defaultsFor(dir) {
     versionHook: true,
     hotfix: { branchPrefix: 'hotfix/' },
     packages: null,
+    excludePaths: null,
     release: null,
   }
 }
@@ -158,6 +166,17 @@ function resolvePackage(config, name) {
     dir: entry.dir || null,
     npm: entry.npm || null,
   }
+}
+
+/**
+ * Check `excludePaths` and return it as written. Throws on anything malformed:
+ * a typo read as absent would put another product's notes in this one's file.
+ */
+function validateExcludePaths(globs) {
+  if (!Array.isArray(globs) || globs.length === 0 || globs.some((g) => typeof g !== 'string' || !g.trim())) {
+    throw new Error(`Invalid ${CONFIG_FILE}: excludePaths must be a non-empty array of path globs`)
+  }
+  return globs
 }
 
 function releaseError(message) {
@@ -261,6 +280,7 @@ function mergeConfig(base, parsed) {
 
   // `null` reads as absent, like leaving the key out.
   if (parsed.packages != null) base.packages = validatePackages(parsed.packages)
+  if (parsed.excludePaths != null) base.excludePaths = validateExcludePaths(parsed.excludePaths)
   if (parsed.release != null) base.release = validateRelease(parsed.release)
 
   if (isObject(parsed.hotfix)) {

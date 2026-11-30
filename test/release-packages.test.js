@@ -67,6 +67,19 @@ test('a malformed package entry refuses, naming the package and field', () => {
   }
 })
 
+test('excludePaths is null when absent, kept as written, and refused when malformed', () => {
+  assert.strictEqual(loadConfig(configIn({ version: 1 })).excludePaths, null)
+  assert.strictEqual(loadConfig(configIn({ excludePaths: null })).excludePaths, null)
+  assert.deepStrictEqual(loadConfig(configIn({ excludePaths: ['services/**'] })).excludePaths, ['services/**'])
+  for (const bad of [[], 'services/**', [''], [3], {}]) {
+    assert.throws(
+      () => loadConfig(configIn({ excludePaths: bad })),
+      /excludePaths must be a non-empty array of path globs/,
+      JSON.stringify(bad),
+    )
+  }
+})
+
 // --- globs ------------------------------------------------------------------
 
 test('globMatcher: ** crosses directories, * and ? do not', () => {
@@ -96,7 +109,7 @@ const PACKAGES = {
   b: { paths: ['packages/common/**', 'packages/b/**'], releasesFile: 'B-NOTES.md' },
 }
 
-function monorepo({ packages = PACKAGES, releases = {} } = {}) {
+function monorepo({ packages = PACKAGES, releases = {}, extra = {} } = {}) {
   const dir = tmp('monorepo')
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' })
   git('init', '-q', '-b', 'main', '.')
@@ -104,7 +117,7 @@ function monorepo({ packages = PACKAGES, releases = {} } = {}) {
   git('config', 'user.name', 'T')
   fs.writeFileSync(
     path.join(dir, CONFIG_FILE),
-    JSON.stringify({ version: 1, releases: { productName: 'mono', ...releases }, packages }),
+    JSON.stringify({ version: 1, releases: { productName: 'mono', ...releases }, packages, ...extra }),
   )
   git('add', '--', CONFIG_FILE)
   git('commit', '-q', '-m', 'chore: init')
@@ -123,8 +136,16 @@ function monorepo({ packages = PACKAGES, releases = {} } = {}) {
 const note = (type, scope, text) => `${type}(${scope}): ${text}\n\nRelease-Note: ${text}.`
 
 function generate(dir, ...args) {
+  return run('generate-releases.cjs', dir, ...args)
+}
+
+function changelog(dir, ...args) {
+  return run('generate-changelog.cjs', dir, ...args)
+}
+
+function run(script, dir, ...args) {
   const { RELEASE_BASE_TAG: _unset, ...env } = process.env
-  const r = spawnSync('node', [path.join(SCRIPTS, 'generate-releases.cjs'), ...args], {
+  const r = spawnSync('node', [path.join(SCRIPTS, script), ...args], {
     cwd: dir,
     encoding: 'utf8',
     env,
@@ -288,6 +309,96 @@ test('without --package, a configured packages map changes nothing', () => {
   assert.strictEqual(read(dir, 'RELEASES-a.md'), null)
 })
 
+// --- excludePaths: the root walk leaves other products out -----------------
+
+const MIXED = { tendering: { tagPrefix: 'tendering-v', paths: ['services/tendering/**', 'packages/**'] } }
+
+function mixed() {
+  const repo = monorepo({ packages: MIXED, extra: { excludePaths: ['services/**'] } })
+  repo.commit('src/a.ts', note('feat', 'reqs', 'Reqs base'))
+  repo.git('tag', 'v1.0.0')
+  repo.commit('services/tendering/a.md', note('feat', 'tenders', 'Tendering only'))
+  repo.commit('src/b.ts', note('feat', 'reqs', 'Reqs only'))
+  return repo
+}
+
+test('excludePaths: RELEASES.md takes the root note and leaves the excluded one out', () => {
+  const { dir } = mixed()
+  const r = generate(dir, '1.1.0')
+  assert.strictEqual(r.status, 0, r.out)
+  const notes = read(dir, 'RELEASES.md')
+  assert.match(notes, /Reqs only/)
+  assert.doesNotMatch(notes, /Tendering only/)
+  assert.match(r.out, /1 commit\(s\) touching only excludePaths were left out/)
+})
+
+test('excludePaths: CHANGELOG.md takes the root commit and leaves the excluded one out', () => {
+  const { dir } = mixed()
+  const r = changelog(dir, '1.1.0')
+  assert.strictEqual(r.status, 0, r.out)
+  const log = read(dir, 'CHANGELOG.md')
+  assert.match(log, /Reqs only/)
+  assert.doesNotMatch(log, /Tendering only/)
+  assert.match(r.out, /1 commit\(s\) touching only excludePaths were left out/)
+})
+
+test('excludePaths: a commit touching an excluded and a shared path appears in both products', () => {
+  const { dir, git } = mixed()
+  fs.mkdirSync(path.join(dir, 'packages/common'), { recursive: true })
+  fs.mkdirSync(path.join(dir, 'services/tendering'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'packages/common/x.js'), 'x\n')
+  fs.writeFileSync(path.join(dir, 'services/tendering/x.md'), 'x\n')
+  git('add', '--', 'packages/common/x.js', 'services/tendering/x.md')
+  git('commit', '-q', '-m', note('fix', 'common', 'Shared fix'))
+
+  assert.strictEqual(generate(dir, '1.1.0').status, 0)
+  assert.match(read(dir, 'RELEASES.md'), /Shared fix/)
+  assert.strictEqual(changelog(dir, '1.1.0').status, 0)
+  assert.match(read(dir, 'CHANGELOG.md'), /Shared fix/)
+  const pkg = generate(dir, '--package', 'tendering', '0.1.0')
+  assert.strictEqual(pkg.status, 0, pkg.out)
+  assert.match(read(dir, 'RELEASES-tendering.md'), /Shared fix/)
+  assert.match(read(dir, 'RELEASES-tendering.md'), /Tendering only/)
+})
+
+test('excludePaths: an empty commit is kept, since it has no paths to judge — stays silent', () => {
+  const { dir, git } = mixed()
+  git('commit', '-q', '--allow-empty', '-m', note('feat', 'reqs', 'Empty but noted'))
+  const r = generate(dir, '1.1.0')
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(read(dir, 'RELEASES.md'), /Empty but noted/)
+})
+
+test('excludePaths: --retro leaves excluded commits out of each tag', () => {
+  const { dir, git } = mixed()
+  git('tag', 'v1.1.0')
+  assert.strictEqual(generate(dir, '--retro').status, 0)
+  assert.strictEqual(changelog(dir, '--retro').status, 0)
+  for (const file of ['RELEASES.md', 'CHANGELOG.md']) {
+    assert.match(read(dir, file), /Reqs only/, file)
+    assert.doesNotMatch(read(dir, file), /Tendering only/, file)
+  }
+})
+
+test('excludePaths: nothing excluded prints no count line — stays silent', () => {
+  const repo = monorepo({ packages: MIXED, extra: { excludePaths: ['services/**'] } })
+  repo.commit('src/a.ts', note('feat', 'reqs', 'Reqs base'))
+  repo.git('tag', 'v1.0.0')
+  repo.commit('src/b.ts', note('feat', 'reqs', 'Reqs only'))
+  for (const r of [generate(repo.dir, '1.1.0'), changelog(repo.dir, '1.1.0')]) {
+    assert.strictEqual(r.status, 0, r.out)
+    assert.doesNotMatch(r.out, /excludePaths/)
+  }
+})
+
+test('excludePaths: --package ignores it — a package walk is attributed by its paths', () => {
+  const { dir } = mixed()
+  const r = generate(dir, '--package', 'tendering', '0.1.0')
+  assert.strictEqual(r.status, 0, r.out)
+  assert.doesNotMatch(r.out, /excludePaths/)
+  assert.match(read(dir, 'RELEASES-tendering.md'), /Tendering only/)
+})
+
 test('--package --retro pairs that package’s tags only', () => {
   const { dir, git, commit } = monorepo()
   commit('packages/a/x.js', note('feat', 'a', 'A one'))
@@ -345,5 +456,23 @@ test('init and update add no packages key where there was none — stays silent'
     skittership(dir, cmd)
     const cfg = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'))
     assert.ok(!('packages' in cfg), cmd)
+  }
+})
+
+test('init and update write excludePaths back exactly as written', () => {
+  for (const cmd of ['init', 'update']) {
+    const dir = project({ excludePaths: ['services/**', 'tools/x'] })
+    skittership(dir, cmd)
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'))
+    assert.deepStrictEqual(cfg.excludePaths, ['services/**', 'tools/x'], cmd)
+  }
+})
+
+test('init and update add no excludePaths key where there was none — stays silent', () => {
+  for (const cmd of ['init', 'update']) {
+    const dir = project()
+    skittership(dir, cmd)
+    const cfg = JSON.parse(fs.readFileSync(path.join(dir, CONFIG_FILE), 'utf8'))
+    assert.ok(!('excludePaths' in cfg), cmd)
   }
 })

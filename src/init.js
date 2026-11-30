@@ -238,6 +238,7 @@ function releaseFromConfig(cfg) {
     versionHook: cfg.versionHook,
     hotfix: cfg.hotfix,
     packages: cfg.packages,
+    excludePaths: cfg.excludePaths,
     release: cfg.release,
   }
 }
@@ -258,6 +259,7 @@ function serializeConfig(release) {
   // Written back exactly as the user wrote it — the loader validates it but
   // fills no defaults in, so a rewrite never expands a terse entry.
   if (release.packages) config.packages = release.packages
+  if (release.excludePaths) config.excludePaths = release.excludePaths
   if (release.release) config.release = release.release
   return JSON.stringify(config, null, 2) + '\n'
 }

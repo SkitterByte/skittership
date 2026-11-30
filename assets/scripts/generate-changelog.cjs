@@ -28,6 +28,9 @@ const {
   countCommitsSince,
   tagExists,
   VERSION_PATTERN,
+  exclusionFor,
+  selectCommits,
+  reportExcluded,
 } = require('./lib/git-commits.cjs')
 const { loadConfig } = require('./lib/config.cjs')
 
@@ -188,16 +191,20 @@ function readChangelog(path) {
 function updateChangelog(newVersion, options = {}) {
   const file = options.file || DEFAULT_FILE
   const scheme = options.scheme || DEFAULT_SCHEME
+  const attribution = options.attribution || null
   const changelogPath = join(process.cwd(), file)
   let changelogContent = readChangelog(changelogPath)
 
   let range = 'unknown range'
-  const commitLines = getCommitsSinceLastTag(newVersion, {
+  const walked = getCommitsSinceLastTag(newVersion, {
     onRange: (r) => (range = r),
     scheme,
+    withFiles: Boolean(attribution),
     range: options.range || null,
   })
-  const commits = commitLines.map(parseCommit).filter((commit) => commit !== null)
+  const selected = selectCommits(walked, attribution)
+  reportExcluded(selected, attribution)
+  const commits = selected.lines.map(parseCommit).filter((commit) => commit !== null)
 
   if (commits.length === 0) {
     console.log(`No conventional commits found since last tag — skipping ${file} update`)
@@ -252,6 +259,7 @@ function reportNoChange(file, version, range, scheme = DEFAULT_SCHEME) {
 function retroFillChangelog(count, options = {}) {
   const file = options.file || DEFAULT_FILE
   const scheme = options.scheme || DEFAULT_SCHEME
+  const attribution = options.attribution || null
   const changelogPath = join(process.cwd(), file)
   let changelogContent = readChangelog(changelogPath)
 
@@ -271,9 +279,12 @@ function retroFillChangelog(count, options = {}) {
     // neighbour by sort, which for a hotfix is a tag on another line.
     const previousTag = nearestAncestorTag(`${tag}^`, scheme)
     const version = scheme.versionOf(tag)
-    const commits = getCommitsBetween(previousTag, tag)
-      .map(parseCommit)
-      .filter((c) => c !== null)
+    const selected = selectCommits(
+      getCommitsBetween(previousTag, tag, { withFiles: Boolean(attribution) }),
+      attribution,
+    )
+    reportExcluded(selected, attribution, `${tag}: `)
+    const commits = selected.lines.map(parseCommit).filter((c) => c !== null)
 
     if (commits.length === 0) {
       // No commits for this tag. Skipping would leave behind any section
@@ -345,6 +356,7 @@ function main(argv) {
 
   const options = { file: config.changelog.file }
   if (range) options.range = range
+  if (config.excludePaths) options.attribution = exclusionFor(config.excludePaths)
   const retroIdx = args.indexOf('--retro')
 
   if (retroIdx >= 0) {
