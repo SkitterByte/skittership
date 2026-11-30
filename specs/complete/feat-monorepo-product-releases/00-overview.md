@@ -160,3 +160,4 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   created the output file's folder (harmless at the root). Both now `mkdir -p`
   the parent before writing. No legacy warning for `CHANGELOG-<name>.md`: that
   default never shipped, since it arrives in the same release.
+- 2026-11-30 — Completed; all phases done, tests green.
