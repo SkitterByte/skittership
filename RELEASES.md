@@ -5,6 +5,14 @@ What's new for users of skittership. For the full technical log see
 
 Generated from `Release-Note:` commit footers.
 
+## 3.0.0 — 30 Nov 2026
+
+### Release tooling
+- **Action required** — A monorepo package's release notes and changelog now sit beside its package.json by default. If a package sets dir but not releasesFile, run git mv RELEASES-<name>.md <dir>/RELEASES.md (or set releasesFile to the old path) before your next release.
+- **New** — Each package in a monorepo can now have its own changelog, built from that package's tags and paths with generate-changelog --package. Both generators now stop with an error on an option they do not recognise instead of writing it into the file.
+- **New** — A repo that ships several products can now keep one product's changes out of the root release notes and changelog with excludePaths, while changes to shared code still appear in both.
+- **New** — A monorepo package can now be tagged in the <component>-v<version> shape (for example tendering-v1.2.3), alongside the existing name@version form.
+
 ## 2.3.0 — 27 Nov 2026
 
 ### Release tooling
