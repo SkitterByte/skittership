@@ -264,3 +264,178 @@ test('--json prints the planned series on stdout', () => {
     pushed: false,
   })
 })
+
+// --- cutting ------------------------------------------------------------------
+
+// A script each check group runs: appends `<group>:<RELEASE_SERIES>` to a log,
+// then exits with the code given.
+function groupScript() {
+  const dir = tmp('chglog')
+  const log = path.join(dir, 'log')
+  const script = path.join(dir, 'group.cjs')
+  fs.writeFileSync(
+    script,
+    `const [name, code] = process.argv.slice(2)
+require('fs').appendFileSync(${JSON.stringify(log)}, name + ':' + process.env.RELEASE_SERIES + '\\n')
+process.exit(Number(code || 0))
+`,
+  )
+  const cmd = (name, code = 0) => `node ${JSON.stringify(script)} ${name} ${code}`
+  const read = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [])
+  return { cmd, read }
+}
+
+/** Give the fixture's root package.json scripts, committed. */
+function rootScripts(dir, git, scripts) {
+  const file = path.join(dir, 'package.json')
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'))
+  fs.writeFileSync(file, JSON.stringify({ ...json, scripts }, null, 2) + '\n')
+  git('add', '--', 'package.json')
+  git('commit', '-q', '-m', 'chore: scripts')
+}
+
+function addRemote(git) {
+  const origin = tmp('chgorigin')
+  execFileSync('git', ['init', '-q', '--bare', origin])
+  const hook = path.join(origin, 'hooks', 'pre-receive')
+  fs.writeFileSync(hook, `#!/bin/sh\nwc -l | tr -d ' ' >> "${path.join(origin, 'pushes.log')}"\n`)
+  fs.chmodSync(hook, 0o755)
+  git('remote', 'add', 'origin', origin)
+  return origin
+}
+
+test('--yes cuts both: the package first, then the root, two commits and two tags', () => {
+  const { dir, git, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch', '--yes'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.deepStrictEqual(git('log', '-2', '--format=%s').split('\n'), ['1.1.0', 'chore(release): pkg@1.0.1'])
+  assert.strictEqual(git('rev-parse', 'pkg@1.0.1^{commit}'), git('rev-parse', 'HEAD~1'))
+  assert.strictEqual(git('rev-parse', 'v1.1.0^{commit}'), git('rev-parse', 'HEAD'))
+  assert.strictEqual(git('status', '--porcelain'), '')
+  assert.match(r.out, /✅ Cut pkg@1\.0\.1 \([0-9a-f]{7}\), v1\.1\.0 \([0-9a-f]{7}\)/)
+  assert.match(r.out, /git push origin main\n {2}git push origin pkg@1\.0\.1\n {2}git push origin v1\.1\.0/)
+})
+
+test('--push pushes the branch once, then one push per tag, in cut order', () => {
+  const { dir, git, commit } = repo()
+  const origin = addRemote(git)
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch', '--yes', '--push'])
+  assert.strictEqual(r.status, 0, r.out)
+  const remote = (...args) => execFileSync('git', args, { cwd: origin, encoding: 'utf8' }).trim()
+  assert.strictEqual(remote('rev-parse', 'main'), git('rev-parse', 'HEAD'))
+  assert.strictEqual(remote('rev-parse', 'pkg@1.0.1^{commit}'), git('rev-parse', 'HEAD~1'))
+  assert.strictEqual(remote('rev-parse', 'v1.1.0^{commit}'), git('rev-parse', 'HEAD'))
+  assert.deepStrictEqual(fs.readFileSync(path.join(origin, 'pushes.log'), 'utf8').trim().split('\n'), ['1', '1', '1'])
+  assert.ok(r.out.indexOf('→ git push origin pkg@1.0.1') < r.out.indexOf('→ git push origin v1.1.0'), r.out)
+})
+
+test('a failing check group cuts nothing: no bump, no notes, no commit, no tag', () => {
+  const g = groupScript()
+  const { dir, git, commit } = repo({ release: { checks: { shared: { command: g.cmd('shared', 5), series: '*' } } } })
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+  const head = git('rev-parse', 'HEAD')
+
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch', '--yes'])
+  assert.strictEqual(r.status, 1, r.out)
+  assert.match(r.out, /check group "shared" failed \(exit 5\) — nothing was cut/)
+  assert.strictEqual(git('rev-parse', 'HEAD'), head)
+  assert.strictEqual(git('status', '--porcelain'), '')
+  assert.deepStrictEqual(tags(git), ['pkg@1.0.0', 'v1.0.0'])
+})
+
+test('each check group runs exactly once, covering the series being cut', () => {
+  const checks = (g) => ({
+    shared: { command: g.cmd('shared'), series: '*' },
+    root: { command: g.cmd('root'), series: ['root'] },
+    pkg: { command: g.cmd('pkg'), series: ['pkg'] },
+  })
+  const both = groupScript()
+  const a = repo({ release: { checks: checks(both) } })
+  a.commit('packages/pkg/a.js', 'feat(pkg): a')
+  a.commit('src/b.js', 'feat(core): b')
+  const r = release(a.dir, ['--changed', '--root', 'minor', '--pkg', 'patch', '--yes'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.deepStrictEqual(both.read(), ['shared:pkg,root', 'root:pkg,root', 'pkg:pkg,root'])
+
+  const pkgOnly = groupScript()
+  const b = repo({ release: { checks: checks(pkgOnly) } })
+  b.commit('packages/pkg/a.js', 'feat(pkg): a')
+  const r2 = release(b.dir, ['--changed', '--pkg', 'patch', '--yes'])
+  assert.strictEqual(r2.status, 0, r2.out)
+  assert.deepStrictEqual(pkgOnly.read(), ['shared:pkg', 'pkg:pkg'])
+})
+
+test('with no release.checks, release.test runs once for the whole run', () => {
+  const g = groupScript()
+  const { dir, commit } = repo({ release: { test: g.cmd('test') } })
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch', '--yes'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.deepStrictEqual(g.read(), ['test:pkg,root'])
+})
+
+test('the root’s version command gets RELEASE_CHECKS_DONE=1, and its version hook still writes notes', () => {
+  const envLog = path.join(tmp('chgenv'), 'env')
+  const { dir, git, commit } = repo()
+  rootScripts(dir, git, {
+    preversion: `node -e "require('fs').writeFileSync('${envLog}', String(process.env.RELEASE_CHECKS_DONE))"`,
+    version: 'node scripts/generate-releases.cjs && git add RELEASES.md',
+  })
+  commit('src/b.js', 'feat(core): b\n\nRelease-Note: You can do B.')
+
+  const r = release(dir, ['--changed', '--root', 'minor', '--yes'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.strictEqual(fs.readFileSync(envLog, 'utf8'), '1')
+  assert.match(fs.readFileSync(path.join(dir, 'RELEASES.md'), 'utf8'), /## 1\.1\.0[\s\S]*You can do B/)
+  assert.strictEqual(git('rev-parse', 'v1.1.0^{commit}'), git('rev-parse', 'HEAD'))
+})
+
+test('a failed second cut keeps the first, names both halves, and a re-run plans only the second', () => {
+  const { dir, git, commit } = repo()
+  rootScripts(dir, git, { preversion: 'node -e "process.exit(1)"' })
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch', '--yes'])
+  assert.strictEqual(r.status, 1, r.out)
+  assert.match(r.out, /cutting root failed: /)
+  assert.match(r.out, /cut: {5}pkg@1\.0\.1 — these keep their commits and tags/)
+  assert.match(r.out, /not cut: root/)
+  assert.ok(tags(git).includes('pkg@1.0.1'))
+  assert.ok(!tags(git).includes('v1.1.0'))
+  assert.strictEqual(git('log', '-1', '--format=%s'), 'chore(release): pkg@1.0.1')
+
+  const again = release(dir, ['--changed', '--root', 'minor'])
+  assert.strictEqual(again.status, 0, again.out)
+  assert.match(again.out, /pkg +unchanged/)
+  assert.match(again.out, /root +changed/)
+  assert.doesNotMatch(again.out, /git push origin pkg@/)
+})
+
+test('--json after a cut prints each series with its commit', () => {
+  const { dir, git, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch', '--yes', '--json'])
+  assert.strictEqual(r.status, 0, r.out)
+  const result = JSON.parse(r.stdout)
+  assert.deepStrictEqual(
+    result.series.map((s) => [s.name, s.version, s.tag, s.baseTag, s.commits]),
+    [
+      ['pkg', '1.0.1', 'pkg@1.0.1', 'pkg@1.0.0', 1],
+      ['root', '1.1.0', 'v1.1.0', 'v1.0.0', 1],
+    ],
+  )
+  assert.strictEqual(result.series[0].commit, git('rev-parse', 'HEAD~1'))
+  assert.strictEqual(result.series[1].commit, git('rev-parse', 'HEAD'))
+  assert.deepStrictEqual(result.checks, ['release.test'])
+  assert.strictEqual(result.pushed, false)
+})

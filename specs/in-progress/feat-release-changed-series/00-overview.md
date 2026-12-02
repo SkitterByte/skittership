@@ -152,7 +152,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 |---|-------|--------|------|
 | 1 | Check groups + `RELEASE_CHECKS_DONE` in single-series mode | ✅ | [01-check-groups.md](01-check-groups.md) |
 | 2 | Change detection and the `--changed` plan and refusals | ✅ | [02-changed-plan.md](02-changed-plan.md) |
-| 3 | Cutting, pushing, `--json` and partial failure | ⬜ | [03-changed-cut.md](03-changed-cut.md) |
+| 3 | Cutting, pushing, `--json` and partial failure | ✅ | [03-changed-cut.md](03-changed-cut.md) |
 
 ## Open questions
 
@@ -172,3 +172,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   nothing to release. With no `release.checks`, `release.test` runs once for
   the whole run, as a single group, and never once per series. `--yes`
   refuses until phase 3 builds the cut.
+- 2026-12-02 — Phase 3: in `--changed`, `RELEASE_CHECKS_DONE=1` reaches the
+  root whenever the run's checks ran, including the `release.test` fallback.
+  Every cut series is preflighted (clean tree, no existing tag, postversion)
+  before the checks run.

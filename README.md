@@ -275,6 +275,67 @@ the one this command creates, so no CI run for it can exist yet. The second
 refuses a package release in which nothing under the package changed since
 its last tag.
 
+**Check groups.** `release.checks` splits your checks into named groups and
+replaces `release.test` when set. Each group names the series it covers (`"*"`
+covers all of them):
+
+```json
+"release": {
+  "rootName": "app",
+  "checks": {
+    "shared": { "command": "sh scripts/checks/shared.sh", "series": "*" },
+    "app":    { "command": "sh scripts/checks/app.sh",    "series": ["app"] },
+    "api":    { "command": "sh scripts/checks/api.sh",    "series": ["api"] }
+  }
+}
+```
+
+The series are the root package (named by `release.rootName`, default `root`)
+and each entry in `packages`. A release runs every group that covers a series
+it is cutting, once each, in config order, with `RELEASE_SERIES` (the series
+being cut, comma-separated) in its environment. `--skip-tests` skips them.
+
+When the groups have run, the root's `npm version` gets
+`RELEASE_CHECKS_DONE=1`. Your `preversion` hook can then skip the work the
+groups just did, while the `version` hook still writes the notes:
+
+```json
+"preversion": "[ \"$RELEASE_CHECKS_DONE\" = 1 ] || pnpm run validate"
+```
+
+**Every changed series at once.** In a monorepo, `--changed` cuts each series
+that changed since its own last tag, in one command:
+
+```sh
+node scripts/release.cjs --changed --app minor --api patch          # plan
+node scripts/release.cjs --changed --app minor --api patch --yes    # cut both
+node scripts/release.cjs --changed --api patch --skip app --yes     # leave app for later
+```
+
+A series has changed when a commit since its last tag touches its paths. For
+a package, those are its `paths`. For the root, they are everything outside
+`excludePaths`. Files matching `release.changeIgnore` (for example
+`["specs/**", "*.md"]`) don't count, and neither do this script's own
+`chore(release): <tag>` commits. `changeIgnore` affects only this decision,
+never the notes. A series with no tag yet counts as changed.
+
+It refuses, changing nothing, when:
+
+- a changed series has neither a bump nor `--skip`. Every such series is
+  named in one line.
+- a bump names a series that has not changed. `--force` cuts it anyway.
+- a series name is unknown. The known ones are listed.
+- nothing is left to cut.
+
+`--yes` runs the checks once (the groups, or `release.test` when there are
+none), then cuts each package, then the root through `npm version` with
+`RELEASE_CHECKS_DONE=1`. Each cut is exactly what the single-series command
+does, apart from the checks. If one fails, the cuts before it keep their
+commits and tags, and the error names what was and was not cut. Re-running the
+same command then plans only what is left. `--push` pushes the branch once,
+then each tag on its own. `--json` prints
+`{series: [{name, version, tag, baseTag, commits, commit}], checks, pushed}`.
+
 **Recorded hashes.** A repo sometimes writes commit hashes into its own files
 (`verified: 2716308e` in a docs page). A rebase rewrites those commits and
 leaves the records pointing at history that is gone. Name the files and a
@@ -410,7 +471,8 @@ malformed value stops the generators.
 
 `release` is optional. Its presence installs `npm run release`;
 `release.staged` adds `npm run approve` and `npm run staged`; `release.test`
-replaces `<pm> test`; `release.preTag` and `release.recordedHashes` are
+replaces `<pm> test`; `release.preTag`, `release.recordedHashes`,
+`release.checks`, `release.rootName` and `release.changeIgnore` are
 described in [Cutting a release](#cutting-a-release). Like `packages` it is
 kept as written, and a malformed value stops the scripts with the field
 named.

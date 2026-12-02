@@ -43,6 +43,21 @@
  * history being tagged is WARNED about — a rebase rewrites hashes and leaves
  * those records pointing at nothing. It never stops a release.
  *
+ * `--changed` cuts every series that changed, in one run:
+ *
+ *   node scripts/release.cjs --changed --<series> <patch|minor|major|x.y.z> [--<series> …]
+ *                            [--skip <series>]… [--force] [--yes] [--push] [--json]
+ *
+ * The series are the root (`release.rootName`, default `root`) and every
+ * `packages` entry. One has changed when a commit since its own last tag
+ * touches its paths (a package's `paths`; for the root, everything outside
+ * `excludePaths`), after dropping `release.changeIgnore` files and this
+ * script's own `chore(release): <tag>` commits. Every changed series needs a
+ * bump flag or `--skip`; a flag on an unchanged one needs `--force`. The
+ * checks run once, before the first bump; then each package is cut, then the
+ * root through `<pm> version` with RELEASE_CHECKS_DONE=1. A failed cut keeps
+ * the earlier ones. --json prints {series: [...], checks, pushed}.
+ *
  * --json prints {package, version, tag, baseTag, commit, pushed} on stdout and
  * everything else — child output included — on stderr. Every refusal is one
  * line on stderr and a non-zero exit. Zero dependencies.
@@ -161,7 +176,7 @@ function buildPlan(ctx) {
 
   // With `release.checks` set, this series' groups replace `release.test`.
   // `checksRun` is what tells `<pm> version` they already ran.
-  const checksRun = !skipTests && Array.isArray(ctx.checks) && ctx.checks.length > 0
+  const checksRun = ctx.checksDone || (!skipTests && Array.isArray(ctx.checks) && ctx.checks.length > 0)
   if (!skipTests) {
     if (ctx.checks) steps.push(...checkSteps(ctx.checks, [ctx.series], env))
     else steps.push({ kind: 'verify', cmd: test, shell: test, env })
@@ -801,7 +816,94 @@ function changedMain(argv, dir, config, out) {
     if (opts.json) console.log(JSON.stringify({ series: changedSummary(run), checks, pushed: false }))
     return 0
   }
-  throw new Refusal('--changed --yes is not built yet — cut each series on its own for now')
+  const result = cutChanged(dir, run, opts, out)
+  if (opts.json) {
+    console.log(JSON.stringify({ series: changedSummary(run, result.commits), checks, pushed: result.pushed }))
+  } else {
+    const cut = run.series.filter((s) => s.cut)
+    console.log(`\n✅ Cut ${cut.map((s) => `${s.tag} (${result.commits[s.name].slice(0, 7)})`).join(', ')}`)
+    const approvals = run.release.staged
+      ? cut.map(
+          (s) => `${run.pm} run approve ${s.mode === 'package' ? `${s.name} ` : ''}${s.version}   # once CI has staged it`,
+        )
+      : []
+    if (!result.pushed) {
+      console.log('Next, one tag per push — never --tags or --follow-tags:')
+      for (const cmd of [...changedPushes(run, run.branch), ...approvals]) console.log(`  ${cmd}`)
+    } else if (approvals.length) {
+      console.log('Pushed. Then:')
+      for (const cmd of approvals) console.log(`  ${cmd}`)
+    }
+  }
+  return 0
+}
+
+/**
+ * Cut every flagged series: preflight them all, run the checks once, then
+ * cut each in turn exactly as single-series mode does, minus its tests.
+ *
+ * Each cut stands alone: when cut N fails, cuts 1…N-1 keep their commits and
+ * tags, and the refusal names both halves. A re-run sees only the uncut
+ * series as changed, because the cut ones now have their tags.
+ */
+function cutChanged(dir, run, opts, out) {
+  const cut = run.series.filter((s) => s.cut)
+  // Everything that can refuse up front does, before anything is written.
+  for (const s of cut) preflight(dir, s.ctx, opts)
+
+  const stdio = ['inherit', opts.json ? 2 : 'inherit', 'inherit']
+  const series = run.cutNames.join(',')
+  for (const group of run.checks) {
+    const label = group.name === 'release.test' ? 'release.test' : `check group "${group.name}"`
+    out(`→ ${group.command}   # ${group.name === 'release.test' ? 'release.test' : `check group: ${group.name}`}`)
+    const result = spawnSync(group.command, {
+      cwd: dir,
+      shell: true,
+      stdio,
+      env: { ...process.env, RELEASE_SERIES: series },
+    })
+    if (result.error || result.status !== 0) {
+      const why = result.error ? result.error.message : `exit ${result.status}`
+      throw new Refusal(`${label} failed (${why}) — nothing was cut: no bump, no notes, no commit, no tag`)
+    }
+  }
+
+  const commits = {}
+  const done = []
+  for (const s of cut) {
+    const ctx = { ...s.ctx, skipTests: true, checksDone: run.checks.length > 0 }
+    try {
+      commits[s.name] = execute(dir, buildPlan(ctx), ctx, { ...opts, push: false }, out).commit
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error
+      const rest = cut.slice(done.length).map((x) => x.name)
+      throw new Refusal(
+        [
+          `cutting ${s.name} failed: ${error.message}`,
+          `  cut:     ${done.length ? done.map((x) => x.tag).join(', ') : 'none'}` +
+            (done.length ? ' — these keep their commits and tags' : ''),
+          `  not cut: ${rest.join(', ')}`,
+          '  A re-run of the same command plans only what was not cut.',
+        ].join('\n'),
+      )
+    }
+    done.push(s)
+  }
+
+  let pushed = false
+  if (opts.push) {
+    // The branch once, then each tag in its own push, in cut order.
+    for (const cmd of changedPushes(run, run.branch)) {
+      const ref = cmd.split(' ').pop()
+      out(`→ ${cmd}`)
+      const result = spawnSync('git', ['push', 'origin', ref], { cwd: dir, stdio })
+      if (result.status !== 0) {
+        throw new Refusal(`${cmd} failed — every series is cut locally; push the rest by hand, one ref per push`)
+      }
+    }
+    pushed = true
+  }
+  return { commits, pushed }
 }
 
 function main(argv, dir = process.cwd()) {
