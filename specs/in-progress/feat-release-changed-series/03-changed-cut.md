@@ -16,6 +16,9 @@ failure keeps what was cut and says so.
       planned tag exists, and check the root's postversion rule. Then run the
       resolved groups once, with `RELEASE_SERIES`. A failure stops before
       anything is written.
+- [ ] Replace phase 2's temporary `--changed --yes is not built yet`
+      refusal. With no `release.checks`, run `release.test` once, as the one
+      group (phase 2 already plans it that way).
 - [ ] Cut each series through the existing `buildPlan` and `execute`, with
       `skipTests` set and no pushes. Pass `RELEASE_CHECKS_DONE=1` to the
       root's `<pm> version`. `preTag` hooks still run per series.

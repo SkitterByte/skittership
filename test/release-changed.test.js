@@ -1,0 +1,266 @@
+'use strict'
+
+// release.cjs --changed: one run over every release series (the root plus
+// each package), cutting the ones that changed since their own last tag.
+
+const { test } = require('node:test')
+const assert = require('node:assert')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { execFileSync, spawnSync } = require('node:child_process')
+
+const ASSET_SCRIPTS = path.join(__dirname, '..', 'assets', 'scripts')
+const { parseChangedArgs, resolveChanged, countChanges } = require(path.join(ASSET_SCRIPTS, 'release.cjs'))
+
+const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), `skittership-${prefix}-`))
+
+// --- pure ---------------------------------------------------------------------
+
+test('parseChangedArgs: series flags, repeated --skip, and the simple flags', () => {
+  const opts = parseChangedArgs(
+    ['--changed', '--root', 'minor', '--pkg', '1.2.3', '--skip', 'web', '--skip', 'web', '--force', '--json'],
+    ['root', 'pkg', 'web'],
+  )
+  assert.deepStrictEqual(opts.flags, { root: 'minor', pkg: '1.2.3' })
+  assert.deepStrictEqual(opts.skips, ['web'])
+  assert.strictEqual(opts.force, true)
+  assert.strictEqual(opts.json, true)
+  assert.strictEqual(opts.yes, false)
+})
+
+test('parseChangedArgs: refusals', () => {
+  assert.throws(() => parseChangedArgs(['--changed', '--root', 'minor', '--push']), /--push needs --yes/)
+  assert.throws(() => parseChangedArgs(['--changed', '--root']), /--root needs a bump/)
+  assert.throws(() => parseChangedArgs(['--changed', '--root', '--yes']), /--root needs a bump/)
+  assert.throws(() => parseChangedArgs(['--changed', '--skip']), /--skip needs a series name/)
+  assert.throws(() => parseChangedArgs(['--changed', '--root', 'minor', '--root', 'patch']), /--root is given twice/)
+  assert.throws(() => parseChangedArgs(['--changed', 'minor']), /usage: release\.cjs --changed/)
+  assert.throws(() => parseChangedArgs(['--changed'], ['root', 'yes']), /series "yes" has the same name as a flag/)
+})
+
+const S = (name, changed, baseTag = `${name}@1.0.0`) => ({ name, changed, baseTag })
+
+test('resolveChanged: cuts the flagged changed series, in the given order', () => {
+  const r = resolveChanged([S('pkg', true), S('root', true)], { root: 'minor', pkg: 'patch' }, [], false)
+  assert.deepStrictEqual(r.cut, ['pkg', 'root'])
+  assert.deepStrictEqual(r.states, { pkg: 'changed', root: 'changed' })
+})
+
+test('resolveChanged: every changed series without a flag is named in one refusal', () => {
+  assert.throws(
+    () => resolveChanged([S('pkg', true), S('web', true), S('root', true)], { root: 'minor' }, [], false),
+    /changed with no bump: pkg, web — give each/,
+  )
+  const r = resolveChanged([S('pkg', true), S('root', true)], { root: 'minor' }, ['pkg'], false)
+  assert.deepStrictEqual(r.cut, ['root'])
+  assert.strictEqual(r.states.pkg, 'skipped')
+})
+
+test('resolveChanged: an unchanged flagged series refuses unless --force', () => {
+  const series = [S('pkg', false), S('root', false, 'v1.0.0')]
+  assert.throws(() => resolveChanged(series, { root: 'minor' }, [], false), /nothing changed since the last tag: root \(v1\.0\.0\)/)
+  const r = resolveChanged(series, { root: 'minor' }, [], true)
+  assert.deepStrictEqual(r.cut, ['root'])
+  assert.strictEqual(r.states.root, 'unchanged')
+})
+
+test('resolveChanged: unknown series, a flag plus a skip, and nothing to cut refuse', () => {
+  const series = [S('pkg', false), S('root', false)]
+  assert.throws(() => resolveChanged(series, { nope: 'minor' }, [], false), /unknown series: nope — known: pkg, root/)
+  assert.throws(() => resolveChanged(series, {}, ['nope'], false), /unknown series: nope/)
+  assert.throws(() => resolveChanged(series, { pkg: 'patch' }, ['pkg'], true), /pkg: given both a bump and --skip/)
+  assert.throws(() => resolveChanged(series, {}, [], false), /nothing to cut/)
+})
+
+test('countChanges: ignored files, release commits and the attribution', () => {
+  const c = (subject, files) => ({ line: `h\0${subject}\0`, files })
+  const walked = [
+    c('feat: a', ['src/a.js']),
+    c('docs: b', ['specs/b.md']),
+    c('chore(release): pkg@1.0.1', ['packages/pkg/package.json']),
+    c('chore: empty', []),
+  ]
+  const ignore = (f) => f.startsWith('specs/')
+  const isReleaseCommit = (s) => s === 'chore(release): pkg@1.0.1'
+  assert.strictEqual(countChanges(walked, { own: () => true, ignore, isReleaseCommit }), 2)
+  assert.strictEqual(countChanges(walked, { own: (files) => files.some((f) => f.startsWith('src/')), ignore, isReleaseCommit }), 1)
+  assert.strictEqual(countChanges(walked, { own: () => true }), 4)
+})
+
+// --- fixture: a root series and one package -----------------------------------
+
+function repo({ release = {}, excludePaths = ['packages/pkg/**'], tagged = true } = {}) {
+  const dir = tmp('changed')
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim()
+  git('init', '-q', '-b', 'main', '.')
+  git('config', 'user.email', 't@t')
+  git('config', 'user.name', 'T')
+  git('config', 'tag.gpgSign', 'false')
+  fs.cpSync(ASSET_SCRIPTS, path.join(dir, 'scripts'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '1.0.0' }, null, 2) + '\n')
+  fs.writeFileSync(
+    path.join(dir, 'skittership.config.json'),
+    JSON.stringify({
+      version: 1,
+      packages: { pkg: { dir: 'packages/pkg', paths: ['packages/pkg/**', 'shared/**'] } },
+      ...(excludePaths ? { excludePaths } : {}),
+      release: { test: 'node -e "process.exit(0)"', changeIgnore: ['specs/**', '*.md'], ...release },
+    }),
+  )
+  fs.mkdirSync(path.join(dir, 'packages/pkg'), { recursive: true })
+  fs.writeFileSync(
+    path.join(dir, 'packages/pkg/package.json'),
+    JSON.stringify({ name: '@x/pkg', version: '1.0.0' }, null, 2) + '\n',
+  )
+  git('add', '-A')
+  git('commit', '-q', '-m', 'chore: init')
+  if (tagged) {
+    git('tag', 'v1.0.0')
+    git('tag', 'pkg@1.0.0')
+  }
+  const commit = (file, message) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+    fs.writeFileSync(path.join(dir, file), `${Math.random()}\n`)
+    git('add', '--', file)
+    git('commit', '-q', '-m', message)
+  }
+  return { dir, git, commit }
+}
+
+function release(dir, args) {
+  const { RELEASE_BASE_TAG: _a, RELEASE_CHECKS_DONE: _b, RELEASE_SERIES: _c, ...base } = process.env
+  const r = spawnSync('node', ['scripts/release.cjs', ...args], { cwd: dir, encoding: 'utf8', env: base })
+  return { status: r.status, stdout: r.stdout, out: r.stdout + r.stderr }
+}
+
+const tags = (git) => git('tag', '--list').split('\n').filter(Boolean).sort()
+
+test('--changed --root minor --pkg patch plans both, package first, and changes nothing', () => {
+  const { dir, git, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+  const head = git('rev-parse', 'HEAD')
+
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /pkg +changed +1\.0\.0 → 1\.0\.1 +tag pkg@1\.0\.1 +\(base: pkg@1\.0\.0, 1 commit\(s\) since\)/)
+  assert.match(r.out, /root +changed +1\.0\.0 → 1\.1\.0 +tag v1\.1\.0 +\(base: v1\.0\.0, 1 commit\(s\) since\)/)
+  assert.ok(r.out.indexOf('    pkg@1.0.1') < r.out.indexOf('    v1.1.0'), r.out)
+  const pushes = r.out.slice(r.out.indexOf('then, yourself'))
+  assert.match(pushes, /git push origin main\n {4}git push origin pkg@1\.0\.1\n {4}git push origin v1\.1\.0/)
+  assert.doesNotMatch(pushes.split('\n').slice(1).join('\n'), /--tags|--follow-tags/)
+  assert.match(r.out, /plan only — nothing changed/)
+  assert.strictEqual(git('rev-parse', 'HEAD'), head)
+  assert.strictEqual(git('status', '--porcelain'), '')
+  assert.deepStrictEqual(tags(git), ['pkg@1.0.0', 'v1.0.0'])
+})
+
+test('a root whose only commits touch changeIgnore paths is unchanged: refused, then cut plan with --force', () => {
+  const { dir, commit } = repo()
+  commit('specs/x/00-overview.md', 'docs(spec): x')
+  commit('README.md', 'docs: readme')
+
+  const r = release(dir, ['--changed', '--root', 'minor'])
+  assert.strictEqual(r.status, 1, r.out)
+  assert.match(r.out, /nothing changed since the last tag: root \(v1\.0\.0\) — drop its flag, or --force/)
+
+  const forced = release(dir, ['--changed', '--root', 'minor', '--force'])
+  assert.strictEqual(forced.status, 0, forced.out)
+  assert.match(forced.out, /root +unchanged +1\.0\.0 → 1\.1\.0/)
+  assert.match(forced.out, /--force — cutting root with no change/)
+})
+
+test('a changed series with no flag is refused by name, and --skip gets past it', () => {
+  const { dir, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+
+  const r = release(dir, ['--changed', '--root', 'minor'])
+  assert.strictEqual(r.status, 1, r.out)
+  assert.match(r.out, /✖ release: changed with no bump: pkg — /)
+
+  const none = release(dir, ['--changed'])
+  assert.match(none.out, /changed with no bump: pkg, root/)
+
+  const skipped = release(dir, ['--changed', '--root', 'minor', '--skip', 'pkg'])
+  assert.strictEqual(skipped.status, 0, skipped.out)
+  assert.match(skipped.out, /pkg +skipped/)
+  assert.doesNotMatch(skipped.out, /git push origin pkg@/)
+})
+
+test('unknown series and nothing to cut refuse', () => {
+  const { dir } = repo()
+  const unknown = release(dir, ['--changed', '--nope', 'minor'])
+  assert.strictEqual(unknown.status, 1)
+  assert.match(unknown.out, /unknown series: nope — known: pkg, root/)
+  assert.match(release(dir, ['--changed', '--skip', 'nope']).out, /unknown series: nope/)
+  const nothing = release(dir, ['--changed'])
+  assert.strictEqual(nothing.status, 1)
+  assert.match(nothing.out, /nothing to cut/)
+})
+
+test('a commit under a path both series share marks both changed', () => {
+  const { dir, commit } = repo()
+  commit('shared/x.js', 'feat(shared): x')
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /pkg +changed/)
+  assert.match(r.out, /root +changed/)
+})
+
+test('a package’s own release commit does not mark the root changed', () => {
+  // No excludePaths, so only the release-commit rule can leave it out.
+  const { dir, git, commit } = repo({ excludePaths: null })
+  commit('packages/pkg/package.json', 'chore(release): pkg@1.0.1')
+  git('tag', 'pkg@1.0.1')
+  const r = release(dir, ['--changed', '--root', 'minor'])
+  assert.strictEqual(r.status, 1, r.out)
+  assert.match(r.out, /nothing changed since the last tag: root/)
+})
+
+test('a release-shaped subject naming no real tag is still a change', () => {
+  const { dir, commit } = repo({ excludePaths: null })
+  commit('src/a.js', 'chore(release): pkg@9.9.9')
+  const r = release(dir, ['--changed', '--root', 'minor'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /root +changed/)
+})
+
+test('a series with no earlier tag counts as changed — stays silent', () => {
+  const { dir } = repo({ tagged: false })
+  const r = release(dir, ['--changed', '--root', 'minor', '--pkg', 'patch'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /pkg +changed .*\(base: no earlier tag\)/)
+  assert.match(r.out, /root +changed .*\(base: no earlier tag\)/)
+  assert.doesNotMatch(r.out, /✖/)
+})
+
+test('the plan lists the check groups once, with the series being cut', () => {
+  const { dir, commit } = repo({
+    release: {
+      checks: {
+        shared: { command: 'sh shared.sh', series: '*' },
+        root: { command: 'sh root.sh', series: ['root'] },
+        pkg: { command: 'sh pkg.sh', series: ['pkg'] },
+      },
+    },
+  })
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  const r = release(dir, ['--changed', '--pkg', 'patch'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /sh shared\.sh +# check group: shared\n {4}sh pkg\.sh +# check group: pkg\n {4}\(RELEASE_SERIES=pkg\)/)
+  assert.doesNotMatch(r.out, /root\.sh/)
+})
+
+test('--json prints the planned series on stdout', () => {
+  const { dir, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  const r = release(dir, ['--changed', '--pkg', 'patch', '--json'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.deepStrictEqual(JSON.parse(r.stdout), {
+    series: [{ name: 'pkg', version: '1.0.1', tag: 'pkg@1.0.1', baseTag: 'pkg@1.0.0', commits: 1, commit: null }],
+    checks: ['release.test'],
+    pushed: false,
+  })
+})

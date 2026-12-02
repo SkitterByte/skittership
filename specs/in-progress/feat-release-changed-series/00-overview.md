@@ -151,7 +151,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 | # | Phase | Status | File |
 |---|-------|--------|------|
 | 1 | Check groups + `RELEASE_CHECKS_DONE` in single-series mode | ✅ | [01-check-groups.md](01-check-groups.md) |
-| 2 | Change detection and the `--changed` plan and refusals | ⬜ | [02-changed-plan.md](02-changed-plan.md) |
+| 2 | Change detection and the `--changed` plan and refusals | ✅ | [02-changed-plan.md](02-changed-plan.md) |
 | 3 | Cutting, pushing, `--json` and partial failure | ⬜ | [03-changed-cut.md](03-changed-cut.md) |
 
 ## Open questions
@@ -167,3 +167,8 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   when `release.rootName` or `release.checks` is set, so a package already
   called `root` stays legal (Decision 1). Its tests live in a new
   `test/release-checks.test.js` rather than `release-command.test.js`.
+- 2026-12-02 — Phase 2: a root whose `package.json` has no version (a
+  private monorepo shell) is not a series in `--changed`, since it has
+  nothing to release. With no `release.checks`, `release.test` runs once for
+  the whole run, as a single group, and never once per series. `--yes`
+  refuses until phase 3 builds the cut.

@@ -53,7 +53,14 @@ const { readFileSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 
 const { loadConfig, resolvePackage, rootSeriesName } = require('./lib/config.cjs')
-const { DEFAULT_SCHEME, globMatcher, nearestAncestorTag } = require('./lib/git-commits.cjs')
+const {
+  DEFAULT_SCHEME,
+  attributionFor,
+  exclusionFor,
+  getCommitsBetween,
+  globMatcher,
+  nearestAncestorTag,
+} = require('./lib/git-commits.cjs')
 const { detectPackageManager } = require('./release-hotfix.cjs')
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/
@@ -535,12 +542,275 @@ function checkHashesCommand(dir, config, ref = 'HEAD') {
   return 0
 }
 
+// --- --changed: every series that changed, in one run ----------------------
+
+// Flags --changed mode owns. A series sharing one of these names could not be
+// told apart from the flag, so --changed refuses it (single-series mode, which
+// takes a package as a positional, is unaffected).
+const RESERVED = ['changed', 'yes', 'push', 'json', 'force', 'skip', 'skip-tests', 'skip-hooks', 'allow-postversion']
+
+const CHANGED_USAGE =
+  'usage: release.cjs --changed --<series> <patch|minor|major|x.y.z> [--<series> …] ' +
+  '[--skip <series>]… [--force] [--yes] [--push] [--json]'
+
+/**
+ * `--changed` arguments. `--<series> <bump>` and `--skip <series>` are kept by
+ * name and checked against the real series later, in `resolveChanged`, so an
+ * unknown one is refused with the list of known ones.
+ */
+function parseChangedArgs(argv, seriesNames = []) {
+  const clash = seriesNames.find((n) => RESERVED.includes(n))
+  if (clash) throw new Refusal(`series "${clash}" has the same name as a flag of --changed — rename it`)
+  const opts = {
+    changed: true,
+    flags: {},
+    skips: [],
+    force: false,
+    yes: false,
+    push: false,
+    json: false,
+    skipTests: false,
+    skipHooks: false,
+    allowPostversion: false,
+  }
+  const simple = {
+    '--changed': null,
+    '--force': 'force',
+    '--yes': 'yes',
+    '--push': 'push',
+    '--json': 'json',
+    '--skip-tests': 'skipTests',
+    '--skip-hooks': 'skipHooks',
+    '--allow-postversion': 'allowPostversion',
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (Object.hasOwn(simple, arg)) {
+      if (simple[arg]) opts[simple[arg]] = true
+      continue
+    }
+    if (!arg.startsWith('--') || arg === '--') throw new Refusal(CHANGED_USAGE)
+    const value = argv[i + 1]
+    if (value === undefined || value.startsWith('-')) {
+      throw new Refusal(arg === '--skip' ? '--skip needs a series name' : `${arg} needs a bump: patch, minor, major or x.y.z`)
+    }
+    i += 1
+    if (arg === '--skip') {
+      if (!opts.skips.includes(value)) opts.skips.push(value)
+      continue
+    }
+    const name = arg.slice(2)
+    if (Object.hasOwn(opts.flags, name)) throw new Refusal(`--${name} is given twice`)
+    opts.flags[name] = value
+  }
+  if (opts.push && !opts.yes) throw new Refusal('--push needs --yes: there is nothing to push until the release is cut')
+  return opts
+}
+
+/**
+ * Which series to cut, or a Refusal. `series` is `[{ name, changed, baseTag }]`
+ * in cut order; `flags` maps a name to its bump. Pure.
+ */
+function resolveChanged(series, flags, skips, force) {
+  const known = series.map((s) => s.name)
+  const unknown = [...Object.keys(flags), ...skips].filter((n) => !known.includes(n))
+  if (unknown.length) {
+    throw new Refusal(`unknown series: ${[...new Set(unknown)].join(', ')} — known: ${known.join(', ')}`)
+  }
+  const both = skips.filter((n) => Object.hasOwn(flags, n))
+  if (both.length) throw new Refusal(`${both.join(', ')}: given both a bump and --skip — pick one`)
+
+  const unflagged = series.filter((s) => s.changed && !Object.hasOwn(flags, s.name) && !skips.includes(s.name))
+  if (unflagged.length) {
+    throw new Refusal(
+      `changed with no bump: ${unflagged.map((s) => s.name).join(', ')} — ` +
+        'give each a --<series> <bump>, or --skip <series> to leave it for later',
+    )
+  }
+  const unchanged = series.filter((s) => !s.changed && Object.hasOwn(flags, s.name))
+  if (unchanged.length && !force) {
+    throw new Refusal(
+      `nothing changed since the last tag: ${unchanged.map((s) => `${s.name} (${s.baseTag})`).join(', ')} — ` +
+        'drop its flag, or --force to cut it anyway',
+    )
+  }
+  const cut = series.filter((s) => Object.hasOwn(flags, s.name)).map((s) => s.name)
+  if (cut.length === 0) throw new Refusal('nothing to cut — no series is changed and flagged')
+  const state = (s) => (skips.includes(s.name) ? 'skipped' : s.changed ? 'changed' : 'unchanged')
+  return { cut, states: Object.fromEntries(series.map((s) => [s.name, state(s)])) }
+}
+
+/**
+ * A subject `chore(release): <tag>` naming a tag that exists in one of the
+ * series' schemes: this tool's own release commit, which is not a change.
+ *
+ * WHAT WOULD FOOL THIS: a hand-written commit with exactly that subject. It
+ * would be skipped as a release commit; requiring the tag to exist and to
+ * parse in a configured scheme keeps that to commits naming a real release.
+ */
+function releaseCommitMatcher(schemes, existingTags) {
+  return (subject) => {
+    const match = /^chore\(release\): (\S+)$/.exec(subject)
+    if (!match || !existingTags.has(match[1])) return false
+    return schemes.some((scheme) => scheme.versionOf(match[1]) !== null)
+  }
+}
+
+/**
+ * How many walked `{ line, files }` commits change this series: drop
+ * `changeIgnore` files and this tool's release commits, then judge what is
+ * left with the series' attribution. Pure.
+ *
+ * BLIND SPOT: a commit with NO changed paths (an empty commit) has nothing to
+ * ignore and is judged by the attribution alone — kept by the root, as the
+ * notes walk keeps it, because "cannot tell" goes to "changed", never to a
+ * release silently skipped.
+ */
+function countChanges(walked, { own, ignore = () => false, isReleaseCommit = () => false }) {
+  let count = 0
+  for (const { line, files } of walked) {
+    if (isReleaseCommit(line.split('\0')[1] || '')) continue
+    const kept = files.filter((f) => !ignore(f))
+    if (files.length > 0 && kept.length === 0) continue
+    if (own(kept)) count += 1
+  }
+  return count
+}
+
+/** Every series: root (when its package.json has a version) then each package. */
+function gatherSeries(dir, config, opts) {
+  const release = config.release || {}
+  const packageNames = Object.keys(config.packages || {})
+  const packages = packageNames.map((n) => resolvePackage(config, n))
+  const ignoreGlobs = (release.changeIgnore || []).map(globMatcher)
+  const ignore = (f) => ignoreGlobs.some((g) => g(f))
+  const existingTags = new Set((tryGit(dir, 'tag', '--list') || '').split('\n').filter(Boolean))
+  const isReleaseCommit = releaseCommitMatcher([DEFAULT_SCHEME, ...packages.map((p) => p.scheme)], existingTags)
+
+  const describe = (name, mode, current, scheme, own) => {
+    const baseTag = nearestAncestorTag('HEAD', scheme)
+    const walked = getCommitsBetween(baseTag, 'HEAD', { withFiles: true })
+    const commits = countChanges(walked, { own, ignore, isReleaseCommit })
+    // No earlier tag: everything is unreleased, so it counts as changed.
+    return { name, mode, current, baseTag, commits, changed: baseTag === null || commits > 0 }
+  }
+
+  const series = []
+  for (const pkg of packages) {
+    const json = pkg.dir ? readJson(join(dir, `${pkg.dir.replace(/\/+$/, '')}/package.json`)) : null
+    series.push(describe(pkg.name, 'package', json && json.version, pkg.scheme, attributionFor(pkg, packages).own))
+  }
+  // A versionless root (a private monorepo shell) has nothing to release, so
+  // it is no series here.
+  const rootJson = readJson(join(dir, 'package.json'))
+  if (rootJson && rootJson.version) {
+    const own = config.excludePaths ? exclusionFor(config.excludePaths).own : () => true
+    series.push(describe(rootSeriesName(config), 'root', rootJson.version, DEFAULT_SCHEME, own))
+  }
+
+  const { cut, states } = resolveChanged(series, opts.flags, opts.skips, opts.force)
+  for (const s of series) {
+    s.state = states[s.name]
+    s.cut = cut.includes(s.name)
+    if (!s.cut) continue
+    const ctx = gather(dir, {
+      package: s.mode === 'package' ? s.name : null,
+      bump: opts.flags[s.name],
+      skipTests: true,
+      skipHooks: opts.skipHooks,
+      allowPostversion: opts.allowPostversion,
+    })
+    Object.assign(s, { ctx, version: ctx.version, tag: ctx.tag })
+  }
+  const cutNames = series.filter((s) => s.cut).map((s) => s.name)
+  // With no `release.checks`, release.test is the one group: it still runs
+  // once for the whole run, not once per series.
+  const test = release.test || `${detectPackageManager(dir)} test`
+  const checks = opts.skipTests
+    ? []
+    : release.checks
+      ? resolveChecks(release.checks, cutNames)
+      : [{ name: 'release.test', command: test }]
+  const branch = tryGit(dir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+  return { series, cutNames, checks, test, release, branch, pm: detectPackageManager(dir) }
+}
+
+function formatChangedPlan(run, opts) {
+  const width = Math.max(...run.series.map((s) => s.name.length))
+  const lines = ['release --changed:']
+  for (const s of run.series) {
+    const base = s.baseTag ? `${s.baseTag}, ${s.commits} commit(s) since` : 'no earlier tag'
+    const to = s.cut ? `${s.current} → ${s.version}  tag ${s.tag}` : `${s.current}`
+    lines.push(`  ${s.name.padEnd(width)}  ${s.state.padEnd(9)}  ${to}  (base: ${base})`)
+  }
+  const cut = run.series.filter((s) => s.cut)
+  const forced = cut.filter((s) => s.state === 'unchanged')
+  if (forced.length) lines.push(`  note:  --force — cutting ${forced.map((s) => s.name).join(', ')} with no change`)
+
+  lines.push('', '  checks, once, before the first bump:')
+  if (opts.skipTests) lines.push('    none — --skip-tests')
+  else if (!run.release.checks) lines.push(`    ${run.test}   # release.test`)
+  else if (run.checks.length === 0) lines.push('    none — no release.checks group covers these series')
+  else {
+    for (const group of run.checks) lines.push(`    ${group.command}   # check group: ${group.name}`)
+    lines.push(`    (RELEASE_SERIES=${run.cutNames.join(',')})`)
+  }
+
+  lines.push('', '  cuts, in order:')
+  for (const s of cut) {
+    const how = s.mode === 'package' ? `release.cjs ${s.name} ${s.version}` : `${run.pm} version ${s.version}`
+    const done = !opts.skipTests && s.mode === 'root' ? '; RELEASE_CHECKS_DONE=1' : ''
+    lines.push(`    ${s.tag}   (${how}, checks already run${done})`)
+  }
+
+  lines.push('', '  then, yourself (one tag per push — never --tags or --follow-tags):')
+  for (const cmd of changedPushes(run, run.branch)) {
+    lines.push(`    ${cmd}`)
+  }
+  return lines.join('\n')
+}
+
+/** The branch once, then each tag in cut order. */
+function changedPushes(run, branch) {
+  return [
+    `git push origin ${branch || '<branch>'}`,
+    ...run.series.filter((s) => s.cut).map((s) => `git push origin ${s.tag}`),
+  ]
+}
+
+function changedSummary(run, commits = {}) {
+  return run.series
+    .filter((s) => s.cut)
+    .map((s) => ({
+      name: s.name,
+      version: s.version,
+      tag: s.tag,
+      baseTag: s.baseTag,
+      commits: s.commits,
+      commit: commits[s.name] || null,
+    }))
+}
+
+function changedMain(argv, dir, config, out) {
+  const opts = parseChangedArgs(argv, Object.keys(config.packages || {}).concat(rootSeriesName(config)))
+  const run = gatherSeries(dir, config, opts)
+  const checks = run.checks.map((g) => g.name)
+  if (!opts.yes) {
+    out(formatChangedPlan(run, opts))
+    out('\n  plan only — nothing changed. Re-run with --yes to cut it.')
+    if (opts.json) console.log(JSON.stringify({ series: changedSummary(run), checks, pushed: false }))
+    return 0
+  }
+  throw new Refusal('--changed --yes is not built yet — cut each series on its own for now')
+}
+
 function main(argv, dir = process.cwd()) {
   let json = argv.includes('--json')
   const out = (line) => (json ? console.error(line) : console.log(line))
   try {
     const config = loadConfig(dir)
     if (argv[0] === 'check-hashes') return checkHashesCommand(dir, config, argv[1])
+    if (argv.includes('--changed')) return changedMain(argv, dir, config, out)
     const opts = parseArgs(argv, Object.keys(config.packages || {}))
     json = opts.json
     const ctx = gather(dir, opts)
@@ -584,4 +854,16 @@ function main(argv, dir = process.cwd()) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2))
 
-module.exports = { parseArgs, nextVersion, resolveChecks, buildPlan, formatPlan, checkHashes, main, Refusal }
+module.exports = {
+  parseArgs,
+  parseChangedArgs,
+  nextVersion,
+  resolveChecks,
+  resolveChanged,
+  countChanges,
+  buildPlan,
+  formatPlan,
+  checkHashes,
+  main,
+  Refusal,
+}
