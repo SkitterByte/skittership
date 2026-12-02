@@ -5,6 +5,14 @@ What's new for users of skittership. For the full technical log see
 
 Generated from `Release-Note:` commit footers.
 
+## 3.1.0 — 2 Dec 2026
+
+**Highlights:** In a monorepo, release.cjs --changed cuts every release series that changed since its own last tag in one command, running each check group once and refusing to cut a series with no real change.
+
+### Release tooling
+- **New** — In a monorepo, release.cjs --changed cuts every release series that changed since its own last tag in one command, running each check group once and refusing to cut a series with no real change.
+- **New** — You can split your release checks into named groups with release.checks, and the root's preversion hook can skip work the groups already did by honouring RELEASE_CHECKS_DONE.
+
 ## 3.0.0 — 30 Nov 2026
 
 ### Release tooling
