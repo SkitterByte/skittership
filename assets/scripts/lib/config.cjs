@@ -24,6 +24,9 @@
  *                                "npm": "@scope/x" } },
  *     "excludePaths": ["services/**"],
  *     "release":   { "staged": true, "test": "pnpm test", "preTag": ["<command>"],
+ *                    "rootName": "root",
+ *                    "checks": { "<group>": { "command": "<cmd>", "series": "*" } },
+ *                    "changeIgnore": ["specs/**"],
  *                    "recordedHashes": [{ "files": ["docs/*.html"],
  *                                         "pattern": "^verified: ([0-9a-f]{7,40})" }] }
  *   }
@@ -55,6 +58,19 @@
  *
  * `release` is opt-in too, and kept as written: its presence installs the
  * release scripts, and `release.staged` the npm staged-publish approver.
+ *
+ * `release.rootName` names the root release series (default `root`); it may
+ * not also be a package name. The series are the root plus every `packages`
+ * entry.
+ *
+ * `release.checks` is opt-in: named check groups,
+ * `{ "<group>": { "command": "<cmd>", "series": "*" | ["<series>", …] } }`.
+ * When set, `release.cjs` runs every group whose `series` covers a series
+ * being cut, once each, in config order, with RELEASE_SERIES set — in place
+ * of `release.test`. A group naming an unknown series refuses.
+ *
+ * `release.changeIgnore` is opt-in: path globs `release.cjs --changed` ignores
+ * when deciding whether a series changed. The notes generators never read it.
  */
 
 const { readFileSync } = require('node:fs')
@@ -285,7 +301,69 @@ function validateRelease(release) {
       }
     })
   }
+  if (release.rootName !== undefined && (typeof release.rootName !== 'string' || !PACKAGE_NAME.test(release.rootName))) {
+    throw releaseError('.rootName must be a name of letters, digits, . _ -')
+  }
+  if (release.checks !== undefined) {
+    if (!isObject(release.checks)) throw releaseError('.checks must be an object of { command, series } groups')
+    for (const [name, group] of Object.entries(release.checks)) {
+      const at = `.checks.${name}`
+      if (!isObject(group)) throw releaseError(`${at} must be { command, series }`)
+      if (typeof group.command !== 'string' || !group.command.trim()) {
+        throw releaseError(`${at}.command must be a non-empty command string`)
+      }
+      const series = group.series
+      const listed =
+        Array.isArray(series) && series.length > 0 && series.every((s) => typeof s === 'string' && s.trim())
+      if (series !== '*' && !listed) throw releaseError(`${at}.series must be "*" or a non-empty array of series names`)
+    }
+  }
+  if (
+    release.changeIgnore !== undefined &&
+    (!Array.isArray(release.changeIgnore) ||
+      release.changeIgnore.length === 0 ||
+      release.changeIgnore.some((g) => typeof g !== 'string' || !g.trim()))
+  ) {
+    throw releaseError('.changeIgnore must be a non-empty array of path globs')
+  }
   return release
+}
+
+/** The root series' name: `release.rootName`, else `root`. */
+function rootSeriesName(config) {
+  return (config.release && config.release.rootName) || 'root'
+}
+
+/**
+ * Every release series, root first then `packages` in config order. Refuses
+ * when the root's name is also a package's, since a series flag or a check
+ * group naming it could not say which one it meant.
+ */
+function seriesNames(config) {
+  const root = rootSeriesName(config)
+  const packages = Object.keys(config.packages || {})
+  if (packages.includes(root)) {
+    throw releaseError(`.rootName "${root}" is also a package name — give the root series a name of its own`)
+  }
+  return [root, ...packages]
+}
+
+/**
+ * Cross-checks that need `packages` and `release` together. A check group
+ * naming a series that does not exist would silently never run, so it refuses.
+ */
+function validateSeries(config) {
+  // Only when a key that reads series is set: a package already called `root`
+  // in a config that names no series is legal today and stays legal.
+  if (!config.release || (config.release.rootName === undefined && config.release.checks === undefined)) return
+  const known = seriesNames(config)
+  for (const [name, group] of Object.entries(config.release.checks || {})) {
+    if (group.series === '*') continue
+    const unknown = group.series.find((s) => !known.includes(s))
+    if (unknown !== undefined) {
+      throw releaseError(`.checks.${name}.series names "${unknown}", which is not a series — known: ${known.join(', ')}`)
+    }
+  }
 }
 
 /**
@@ -340,6 +418,7 @@ function mergeConfig(base, parsed) {
   if (parsed.packages != null) base.packages = validatePackages(parsed.packages)
   if (parsed.excludePaths != null) base.excludePaths = validateExcludePaths(parsed.excludePaths)
   if (parsed.release != null) base.release = validateRelease(parsed.release)
+  validateSeries(base)
 
   if (isObject(parsed.hotfix)) {
     if (typeof parsed.hotfix.branchPrefix === 'string' && parsed.hotfix.branchPrefix.trim()) {
@@ -382,6 +461,8 @@ module.exports = {
   packageWalk,
   takePackageArg,
   refuseUnknownFlags,
+  rootSeriesName,
+  seriesNames,
   DEFAULT_CONFIG,
   DEFAULT_EMPTY_RELEASE,
   SCHEMA_VERSION,

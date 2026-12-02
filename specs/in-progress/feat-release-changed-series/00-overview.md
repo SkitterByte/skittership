@@ -150,7 +150,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 
 | # | Phase | Status | File |
 |---|-------|--------|------|
-| 1 | Check groups + `RELEASE_CHECKS_DONE` in single-series mode | ⬜ | [01-check-groups.md](01-check-groups.md) |
+| 1 | Check groups + `RELEASE_CHECKS_DONE` in single-series mode | ✅ | [01-check-groups.md](01-check-groups.md) |
 | 2 | Change detection and the `--changed` plan and refusals | ⬜ | [02-changed-plan.md](02-changed-plan.md) |
 | 3 | Cutting, pushing, `--json` and partial failure | ⬜ | [03-changed-cut.md](03-changed-cut.md) |
 
@@ -163,3 +163,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 - 2026-12-02 — Spec created from the consumer's handoff. Cut order (packages,
   then root), ignoring the tool's own release commits, and the three-phase
   split were confirmed in grilling.
+- 2026-12-02 — Phase 1: the `rootName`/package-name collision refuses only
+  when `release.rootName` or `release.checks` is set, so a package already
+  called `root` stays legal (Decision 1). Its tests live in a new
+  `test/release-checks.test.js` rather than `release-command.test.js`.

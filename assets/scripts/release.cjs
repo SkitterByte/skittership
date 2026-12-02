@@ -32,6 +32,12 @@
  * RELEASE_BASE_TAG in their environment, and a non-zero exit stops the
  * release. `release.test` replaces `<pm> test`.
  *
+ * `release.checks` groups replace `release.test` when set: the groups whose
+ * `series` covers the series being cut run once each, in config order, with
+ * RELEASE_SERIES in their environment. When they ran, the root's
+ * `<pm> version` gets RELEASE_CHECKS_DONE=1, the switch a project's
+ * `preversion` hook honours to skip the same work. --skip-tests skips them.
+ *
  * `release.recordedHashes` names files that record commit hashes (a docs page's
  * `verified: <sha>`). Right before tagging, a recorded hash that is not in the
  * history being tagged is WARNED about — a rebase rewrites hashes and leaves
@@ -46,7 +52,7 @@ const { execFileSync, spawnSync } = require('node:child_process')
 const { readFileSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 
-const { loadConfig, resolvePackage } = require('./lib/config.cjs')
+const { loadConfig, resolvePackage, rootSeriesName } = require('./lib/config.cjs')
 const { DEFAULT_SCHEME, globMatcher, nearestAncestorTag } = require('./lib/git-commits.cjs')
 const { detectPackageManager } = require('./release-hotfix.cjs')
 
@@ -110,6 +116,28 @@ function nextVersion(current, bump) {
 }
 
 /**
+ * The `release.checks` groups a run of `seriesNames` uses, in config order,
+ * each once: a group is used when its `series` is `"*"` or names any of them.
+ */
+function resolveChecks(checks, seriesNames) {
+  return Object.entries(checks || {})
+    .filter(([, group]) => group.series === '*' || group.series.some((s) => seriesNames.includes(s)))
+    .map(([name, group]) => ({ name, command: group.command }))
+}
+
+/** One verify step per check group, each told which series are being cut. */
+function checkSteps(checks, seriesNames, env = {}) {
+  const series = seriesNames.join(',')
+  return checks.map((group) => ({
+    kind: 'verify',
+    cmd: `${group.command}   # check group: ${group.name}`,
+    shell: group.command,
+    env: { ...env, RELEASE_SERIES: series },
+    group: group.name,
+  }))
+}
+
+/**
  * The ordered release, as data: what `formatPlan` prints and `execute` runs.
  * Each step has a display `cmd`; runnable steps carry `argv` (no shell) or
  * `shell` (a command string from the project's own config).
@@ -124,7 +152,13 @@ function buildPlan(ctx) {
     RELEASE_BASE_TAG: baseTag || '',
   }
 
-  if (!skipTests) steps.push({ kind: 'verify', cmd: test, shell: test, env })
+  // With `release.checks` set, this series' groups replace `release.test`.
+  // `checksRun` is what tells `<pm> version` they already ran.
+  const checksRun = !skipTests && Array.isArray(ctx.checks) && ctx.checks.length > 0
+  if (!skipTests) {
+    if (ctx.checks) steps.push(...checkSteps(ctx.checks, [ctx.series], env))
+    else steps.push({ kind: 'verify', cmd: test, shell: test, env })
+  }
   if (!skipHooks) {
     for (const hook of hooks) steps.push({ kind: 'verify', cmd: hook, shell: hook, env, hook: true })
   }
@@ -168,10 +202,14 @@ function buildPlan(ctx) {
     steps.push(...hashCheckStep(ctx))
     steps.push({
       kind: 'run',
-      cmd: `${pm} version ${version}`,
+      cmd: `${checksRun ? 'RELEASE_CHECKS_DONE=1 ' : ''}${pm} version ${version}`,
       argv: [pm, 'version', version],
       // The project's version hook writes the notes; RELEASE_BASE_TAG is not
       // passed, so it chooses the base exactly as a plain `npm version` would.
+      // RELEASE_CHECKS_DONE is the switch a `preversion` hook honours to skip
+      // checks the groups just ran. Not --ignore-scripts: that would also skip
+      // the version hook that writes the notes.
+      ...(checksRun ? { env: { RELEASE_CHECKS_DONE: '1' } } : {}),
       versionCommand: true,
     })
   }
@@ -251,7 +289,15 @@ function formatPlan(plan, ctx) {
   if (plan.mode === 'root' && ctx.scripts.postversion && !ctx.allowPostversion) {
     lines.push('  note:  package.json has a postversion script — --yes refuses without --allow-postversion')
   }
-  if (ctx.skipTests) lines.push('  note:  --skip-tests — the suite will NOT run before this release is cut')
+  if (ctx.skipTests) {
+    lines.push(
+      ctx.checks
+        ? '  note:  --skip-tests — the check groups will NOT run before this release is cut'
+        : '  note:  --skip-tests — the suite will NOT run before this release is cut',
+    )
+  } else if (ctx.checks && ctx.checks.length === 0) {
+    lines.push(`  note:  no release.checks group covers ${ctx.series} — no checks will run`)
+  }
   if (ctx.skipHooks && ctx.hooks.length) {
     lines.push(`  note:  --skip-hooks — ${ctx.hooks.length} preTag hook(s) will NOT run`)
   }
@@ -320,6 +366,8 @@ function gather(dir, opts) {
       ...base,
       mode: 'package',
       name: opts.package,
+      series: opts.package,
+      checks: release.checks ? resolveChecks(release.checks, [opts.package]) : null,
       current: json.version,
       version,
       needsBump: version !== json.version,
@@ -345,10 +393,13 @@ function gather(dir, opts) {
   if (version === json.version) {
     throw new Refusal(`version is already ${version} — ${pm} version cannot re-release it`)
   }
+  const series = rootSeriesName(config)
   return {
     ...base,
     mode: 'root',
     name: json.name || 'root',
+    series,
+    checks: release.checks ? resolveChecks(release.checks, [series]) : null,
     current: json.version,
     version,
     needsBump: true,
@@ -419,10 +470,18 @@ function execute(dir, plan, ctx, opts, out) {
     }
     const result = step.shell
       ? spawnSync(step.shell, { cwd: dir, shell: true, stdio, env: { ...process.env, ...step.env } })
-      : spawnSync(step.argv[0], step.argv.slice(1), { cwd: dir, stdio })
+      : spawnSync(step.argv[0], step.argv.slice(1), {
+          cwd: dir,
+          stdio,
+          ...(step.env ? { env: { ...process.env, ...step.env } } : {}),
+        })
     if (result.error) throw fail(`could not run ${step.cmd}: ${result.error.message}`)
     if (result.status !== 0) {
-      const label = step.hook ? `preTag hook failed: ${step.cmd}` : `${step.cmd} failed (exit ${result.status})`
+      const label = step.hook
+        ? `preTag hook failed: ${step.cmd}`
+        : step.group
+          ? `check group "${step.group}" failed (exit ${result.status})`
+          : `${step.cmd} failed (exit ${result.status})`
       if (step.versionCommand) {
         throw new Refusal(`${label} — check its output above; your version hook may have left changes`)
       }
@@ -525,4 +584,4 @@ function main(argv, dir = process.cwd()) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2))
 
-module.exports = { parseArgs, nextVersion, buildPlan, formatPlan, checkHashes, main, Refusal }
+module.exports = { parseArgs, nextVersion, resolveChecks, buildPlan, formatPlan, checkHashes, main, Refusal }
