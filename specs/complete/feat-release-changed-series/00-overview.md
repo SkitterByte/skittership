@@ -176,3 +176,4 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   root whenever the run's checks ran, including the `release.test` fallback.
   Every cut series is preflighted (clean tree, no existing tag, postversion)
   before the checks run.
+- 2026-12-02 — Completed; all phases done, tests green.
