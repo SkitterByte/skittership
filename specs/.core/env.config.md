@@ -5,7 +5,7 @@ in-progress spec).
 Provisioning is folded into `/spec-start`, teardown into `/spec-complete` ·
 `/spec-cancel`, trying a spec on your usual ports is `/spec-live`, and reading a
 spec's diff is `/spec-diff`; the `skitterspec spec-env
-<up|bootstrap|nospec|main|project|down|prune|dev|connect|integrate|disposition|handoff|hotfix|live|review|stage|checks|status|resolve|resume|run|base>` CLI is
+<up|bootstrap|nospec|main|project|down|prune|dev|connect|integrate|disposition|handoff|hotfix|live|ide|code|review|stage|checks|status|resolve|resume|run|base|title>` CLI is
 the engine beneath them.
 
 **Once this file is present, isolation is the default policy:** `/spec-start` gives
@@ -120,6 +120,22 @@ through to a documented conservative default; see the field notes below.
     "mode": "symlink",
     "files": [".env"]
   },
+
+  // What a DOCUMENTS worktree (`/spec`'s `up --docs`) needs to COMMIT. That
+  // mode skips `setup`, yet `core.hooksPath` is shared by every worktree, so a
+  // hook that runs installed tooling fires there without it — husky's
+  // `.husky/_/husky.sh: No such file or directory`. List what `setup` would
+  // have produced for the hooks, and `bootstrap --docs` links each from the
+  // primary checkout:
+  //   "docs": { "seedFiles": [".husky/_", "node_modules"] }
+  // Always symlinks. A link git would show as untracked (a directory ignored
+  // only from inside itself, or by a trailing-slash pattern) is added to
+  // `.git/info/exclude`, so teardown is not blocked. The flagless bootstrap —
+  // `/spec-start` over the same worktree — unlinks each one that still points at
+  // the primary checkout before `setup` runs, so `pnpm install` builds the
+  // worktree's own rather than writing into the primary's. A real directory at
+  // the path is never touched. [] (or absent) = documents mode as before.
+  "docs": { "seedFiles": [] },
 
   // Bootstrap commands `spec-env bootstrap <spec>` runs IN the worktree, after
   // the seeds, on every provision including
@@ -324,6 +340,28 @@ through to a documented conservative default; see the field notes below.
   // refusal, because a guessed base is worse. Ignored without a pattern.
   "baseBranchFallback": "",
 
+  // The project's default IDE for `/spec-ide` (`spec-env ide`): a launcher
+  // (`code`, `cursor`, `zed`, `idea`, `webstorm`, `rider`) or a command with
+  // `{path}` (`"code -n {path}"`). It is the LOWEST of the settings, because an
+  // editor is a personal choice. Most specific first:
+  //   --with <ide>                 this run only
+  //   .spec-env/local.json "ide"   you, this project, this machine (gitignored;
+  //                                written by `spec-env ide --set <ide>`)
+  //   SKITTERSPEC_IDE              you, every project (shell profile)
+  //   "ide" here                   the project default, for everyone
+  //   detection                    the terminal you run in, then PATH
+  // Empty (the default) leaves it to the rungs above and detection.
+  "ide": "",
+
+  // Whether a running session is told when a newer skitterspec is installed
+  // than the one that last set this project up (the update-check hook, on
+  // session start and every prompt). It compares the manifest's
+  // `installedVersion` with the version this project's commands would run:
+  // `node_modules` first, else the first bin on PATH. A local install then
+  // updates itself; a team install is offered the update through /no-spec.
+  // Once per version per session, file reads only. `false` silences it.
+  "update": { "detect": true },
+
   // How a finished branch reaches the base branch.
   //   strategy: "ff" (default) — trunk-based: rebase + local `merge --ff-only`,
   //             exactly as always; nothing below applies.
@@ -371,10 +409,17 @@ through to a documented conservative default; see the field notes below.
   // checkout with specs/.core/); reads and every other program pass. The user
   // lifts it for one session with /allow-project <name>; false turns it off
   // for this project. Its sibling `baseIsLandingZone` is the main guard's switch.
+  //
+  // `secretFiles` (default true): the secret-guard hook refuses Claude every
+  // read, search, edit or shell command that reaches the credentials store,
+  // a .env file, a seedFiles / docker.envFile path or a secret env var. It is
+  // never lifted for Claude, and Claude may not edit this key. false turns it
+  // off — a person's decision, written by hand.
   "guards": {
     "refuseTeardownIfDirty": true,
     "refuseTeardownIfUnpushed": true,
-    "projectBoundary": true
+    "projectBoundary": true,
+    "secretFiles": true
   },
 
   // What teardown cleans up beyond this machine. Nothing publishes a spec
@@ -416,6 +461,37 @@ through to a documented conservative default; see the field notes below.
     "default": "supervised",
     "then": "pause",
     "maxFixAttempts": 3
+  },
+
+  // Session titles. `title` (default true): each Claude Code session in this
+  // project is named for what it is working on, state first, because the
+  // phone's session list shows only about 27 characters:
+  //   in a spec's worktree   SKS 🔄 <done>/<total> <spec>   (🔄 4/4 = built,
+  //                          owing /spec-complete)
+  //   anywhere else          SKS · <the session's first prompt, cut to 40
+  //                          characters>
+  //   after /spec-complete   SKS ✅ <spec>   (SKS ➖ <spec> after /spec-cancel)
+  // A spec linked to a ticket carries its number joined to the code:
+  //   SKS-132 🔄 <done>/<total> <spec>, SKS-132 ✅ <spec>, for ticket #132.
+  //   A tracker key that already starts with the code is shown as it is
+  //   (SKS-29), and any other key beside the code (SKS ENG-29).
+  // SKS is this project's three-letter code. `code` sets it for everyone on
+  // the project; unset, it is derived from the project's name on first use,
+  // skipping codes the other projects on this machine hold, and kept on this
+  // machine. With products (products.json), a session in a spec shows its
+  // product's `code`, and one in no spec the default product's.
+  // `code: false` drops the code and puts `· <project>` at the end.
+  // The `session-title` hook sets it on every prompt, so a new phase, or a
+  // move to another spec, shows on the next one. A session you named
+  // yourself (`/spec-tab <name>`) is left alone across phases, until you hand
+  // it back with a bare `/spec-tab` or it moves to another spec. A name keeps
+  // the prefix (`SKS · <name>`, or `SKS-132 · <name>` in a spec linked to a
+  // ticket) unless you add `--no-prefix`. Handed back
+  // outside a spec, it reads `SKS · No spec`. false stops all of it for this
+  // project.
+  "session": {
+    "title": true,
+    "code": "SKS"
   },
 
   // Live overlay (`spec-env live` / `/spec-live`): test a spec on the already-
