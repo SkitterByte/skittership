@@ -2,9 +2,9 @@
 github_issue_id: "#25"
 ---
 
-# Phase 1 — install-global script + version hook 🔄
+# Phase 1 — install-global script + version hook ✅
 
-> Spec: [00-overview.md](00-overview.md) · **Status:** In progress
+> Spec: [00-overview.md](00-overview.md) · **Status:** Done
 
 **Goal:** `pnpm run install:global` installs the latest tag as the
 machine-wide `skittership`, and `pnpm version` re-runs it. Proven by fixture
@@ -39,7 +39,7 @@ tests over temporary directories.
 
 ## Manual steps
 
-- [ ] Run the first real install from the primary checkout, then check the
+- [x] Run the first real install from the primary checkout, then check the
       command from another directory:
 
   ```sh

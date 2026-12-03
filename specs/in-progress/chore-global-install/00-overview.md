@@ -10,7 +10,7 @@ github_url: "https://github.com/SkitterByte/skittership/issues/24"
 > **Tracker:** https://github.com/SkitterByte/skittership/issues/24
 > **Author:** Reuben Greaves
 > **Raised:** 2026-12-03
-> **Area:** scripts/install-global.cjs (new), package.json, .github/workflows/publish.yml, CLAUDE.md, README.md, test/install-global.test.js (new)
+> **Area:** scripts/install-global.cjs (new), package.json, .github/workflows/publish.yml, CLAUDE.md, README.md, test/install-global.test.js (new), test/publish-workflow.test.js (new)
 
 ## Summary
 
@@ -118,8 +118,8 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 
 | # | Phase | Status | File |
 |---|-------|--------|------|
-| 1 | install-global script + version hook | 🔄 | [01-install-global.md](01-install-global.md) |
-| 2 | Publish on request + docs | ⬜ | [02-publish-on-request.md](02-publish-on-request.md) |
+| 1 | install-global script + version hook | ✅ | [01-install-global.md](01-install-global.md) |
+| 2 | Publish on request + docs | ✅ | [02-publish-on-request.md](02-publish-on-request.md) |
 
 ## Open questions
 
@@ -131,3 +131,5 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 - 2026-12-03 — Phase 1: `bin/skittership.js` is committed without +x (npm
   sets it on install), so the installer sets `core.fileMode false` in its
   clone and runs `chmod +x` on the entry point.
+- 2026-12-03 — Phase 1 manual step done: the first real install ran from the
+  primary checkout, and `skittership --version` printed 3.1.0 from `~`.

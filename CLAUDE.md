@@ -40,7 +40,18 @@ notes. See `.claude/rules/commit-messages.md` for the full commit grammar.
 ## Releasing this package
 
 This repo uses **pnpm** (`pnpm-lock.yaml`, pinned via `packageManager`). Install
-with `pnpm install`; the release itself is cut locally and staged by CI:
+with `pnpm install`.
+
+**skittership is installed machine-wide from this checkout, not from npm.**
+The projects on this machine get their copies of the files from the global
+`skittership` command (`skittership update` in each project).
+`scripts/install-global.cjs` keeps that command on the latest tag:
+`~/.local/share/skittership` is a clone checked out at the tag, and
+`~/.local/bin/skittership` links to it. Only tagged code reaches it, so
+unreleased work on `main` and a spec branch that is live here never run
+globally. `pnpm run install:global` (re)installs it by hand.
+
+**A release is one command, run locally:**
 
 ```
 pnpm version <patch|minor|major>
@@ -49,11 +60,23 @@ pnpm version <patch|minor|major>
 That runs, in order: the `version` hook (regenerates `CHANGELOG.md` +
 `RELEASES.md` from `Release-Note:` footers, stages them, and aborts via
 `scripts/check-release-index.cjs` if anything unexpected is staged), npm's own
-version commit + `vX.Y.Z` tag, then `postversion` pushes both with
+version commit + `vX.Y.Z` tag, then `postversion`. That installs the new tag
+globally (`scripts/install-global.cjs`) and then pushes with
 `git push --follow-tags`. (`pnpm version` runs the same lifecycle hooks as
-`npm version` and commits what they stage — verified, not assumed.)
+`npm version` and commits what they stage — verified, not assumed.) Nothing is
+published, so there is nothing to approve. Pull it into a project with
+`skittership update` there.
 
-Pushing the tag triggers `.github/workflows/publish.yml`, which verifies the tag
+### Publishing to npm (optional, occasional)
+
+A tag push no longer publishes. To put a version on npm as well, dispatch the
+workflow on its tag:
+
+```
+pnpm run publish:npm            # gh workflow run publish.yml --ref v<package.json version>
+```
+
+`.github/workflows/publish.yml` verifies it was dispatched on a tag that
 matches `package.json`, runs the tests, and **stages** the release.
 
 **A staged release is not live.** This package uses npm staged publishing: the

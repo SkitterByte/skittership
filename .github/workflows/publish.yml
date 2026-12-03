@@ -1,8 +1,10 @@
 name: publish
 
+# Manual only: a tag push no longer publishes. This package is installed
+# machine-wide from its own checkout (scripts/install-global.cjs), so npm is
+# the occasional extra, not the release. Dispatch it on a tag ref:
+#   pnpm run publish:npm   (gh workflow run publish.yml --ref v<version>)
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 # id-token: write is what lets npm authenticate this workflow via OIDC
@@ -71,8 +73,11 @@ jobs:
       # tag came apart. Publishing that ships a package whose version is not the
       # one that was reviewed, so stop before the registry sees it.
       - name: Verify tag matches package.json version
-        if: github.event_name == 'push'
         run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "::error::dispatch this on a v* tag, not the $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+            exit 1
+          fi
           tag="${GITHUB_REF_NAME#v}"
           pkg="$(node -p "require('./package.json').version")"
           if [ "$tag" != "$pkg" ]; then

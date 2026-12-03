@@ -43,6 +43,20 @@ npx @skitterbyte/skittership init --yes     # accept defaults, non-interactive
 npx @skitterbyte/skittership update         # re-sync skill/rule/scripts, keeping your edits
 ```
 
+**Or install it machine-wide from a checkout** (no npm involved). In a clone
+of this repo:
+
+```sh
+pnpm install
+pnpm run install:global     # latest v* tag → ~/.local/share/skittership, linked as ~/.local/bin/skittership
+```
+
+Then run `skittership init` or `skittership update` in any project. The global
+command always runs the latest tag, never unreleased work on `main`. Cutting a
+new version here with `pnpm version` reinstalls it, and each project picks it
+up at its next `skittership update`. `~/.local/bin` must be on your `PATH`, and
+the script warns if it is not.
+
 Non-interactive flags (drive setup in CI): `--changelog/--no-changelog`,
 `--releases/--no-releases`, `--changelog-file=NAME`, `--releases-file=NAME`,
 `--product-name=NAME`, `--version-hook/--no-version-hook`. See

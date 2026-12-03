@@ -43,6 +43,7 @@
     "releases:retro": "node scripts/generate-releases.cjs --retro",
     "approve": "node scripts/approve-release.cjs",
     "staged": "npm stage list",
+    "publish:npm": "gh workflow run publish.yml --ref v$npm_package_version",
     "release:hotfix": "node scripts/release-hotfix.cjs",
     "release": "node scripts/release.cjs",
     "install:global": "node scripts/install-global.cjs"
