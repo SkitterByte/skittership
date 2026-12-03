@@ -150,3 +150,4 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 - 2026-12-03 — Phase 3: the series' commit selection was extracted into
   `changeContext` / `describeSeries` / `ownFor`, which both modes share.
   `--allow-major` without `auto` refuses in single-series mode too.
+- 2026-12-03 — Completed; all phases done, tests green.
