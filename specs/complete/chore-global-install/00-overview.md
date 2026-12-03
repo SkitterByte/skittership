@@ -133,3 +133,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   clone and runs `chmod +x` on the entry point.
 - 2026-12-03 — Phase 1 manual step done: the first real install ran from the
   primary checkout, and `skittership --version` printed 3.1.0 from `~`.
+- 2026-12-03 — Follow-up surfaced: switch skitterspec, ereqs and skitterload
+  to the global command (skitterspec drops its devDependency); separate
+  work in each project (Decision 7).
+- 2026-12-03 — Completed; all phases done, tests green.
