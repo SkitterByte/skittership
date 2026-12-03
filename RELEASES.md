@@ -5,6 +5,12 @@ What's new for users of skittership. For the full technical log see
 
 Generated from `Release-Note:` commit footers.
 
+## 3.2.0 — 3 Dec 2026
+
+### Release tooling
+- **New** — release.cjs auto (or <package> auto) picks one series' bump from its commits the same way, and the README explains the rules, including 0.x versions and the guard on majors.
+- **New** — release.cjs --changed --auto works out each changed series' version bump from its commits and shows which commit decided it, so cutting a release no longer needs a hand-picked bump.
+
 ## 3.1.0 — 2 Dec 2026
 
 **Highlights:** In a monorepo, release.cjs --changed cuts every release series that changed since its own last tag in one command, running each check group once and refusing to cut a series with no real change.
