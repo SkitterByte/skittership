@@ -77,6 +77,7 @@ const {
   nearestAncestorTag,
 } = require('./lib/git-commits.cjs')
 const { detectPackageManager } = require('./release-hotfix.cjs')
+const { inferBump } = require('./lib/infer-bump.cjs')
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/
 
@@ -562,10 +563,22 @@ function checkHashesCommand(dir, config, ref = 'HEAD') {
 // Flags --changed mode owns. A series sharing one of these names could not be
 // told apart from the flag, so --changed refuses it (single-series mode, which
 // takes a package as a positional, is unaffected).
-const RESERVED = ['changed', 'yes', 'push', 'json', 'force', 'skip', 'skip-tests', 'skip-hooks', 'allow-postversion']
+const RESERVED = [
+  'changed',
+  'auto',
+  'allow-major',
+  'yes',
+  'push',
+  'json',
+  'force',
+  'skip',
+  'skip-tests',
+  'skip-hooks',
+  'allow-postversion',
+]
 
 const CHANGED_USAGE =
-  'usage: release.cjs --changed --<series> <patch|minor|major|x.y.z> [--<series> …] ' +
+  'usage: release.cjs --changed [--auto [--allow-major]] --<series> <patch|minor|major|x.y.z> [--<series> …] ' +
   '[--skip <series>]… [--force] [--yes] [--push] [--json]'
 
 /**
@@ -578,6 +591,8 @@ function parseChangedArgs(argv, seriesNames = []) {
   if (clash) throw new Refusal(`series "${clash}" has the same name as a flag of --changed — rename it`)
   const opts = {
     changed: true,
+    auto: false,
+    allowMajor: false,
     flags: {},
     skips: [],
     force: false,
@@ -590,6 +605,8 @@ function parseChangedArgs(argv, seriesNames = []) {
   }
   const simple = {
     '--changed': null,
+    '--auto': 'auto',
+    '--allow-major': 'allowMajor',
     '--force': 'force',
     '--yes': 'yes',
     '--push': 'push',
@@ -619,7 +636,68 @@ function parseChangedArgs(argv, seriesNames = []) {
     opts.flags[name] = value
   }
   if (opts.push && !opts.yes) throw new Refusal('--push needs --yes: there is nothing to push until the release is cut')
+  if (opts.allowMajor && !opts.auto) {
+    throw new Refusal('--allow-major needs --auto: it allows an inferred major, and nothing is inferred without it')
+  }
   return opts
+}
+
+/**
+ * Give every changed series that has no flag and no --skip its inferred bump.
+ * Returns the flags to cut with (a copy) and each series' `bumpReason`.
+ * An unchanged series is left alone — not inferred, not reported. Pure.
+ */
+function applyInferred(series, flags, skips, { zeroMajor = 'semver' } = {}) {
+  const merged = { ...flags }
+  const reasons = {}
+  for (const s of series) {
+    if (Object.hasOwn(flags, s.name)) {
+      reasons[s.name] = { source: 'explicit', commits: [], unparsed: [] }
+      continue
+    }
+    if (!s.changed || skips.includes(s.name)) continue
+    const inferred = inferBump(s.changes || [], { current: s.current, zeroMajor })
+    merged[s.name] = inferred.bump
+    reasons[s.name] = {
+      source: 'inferred',
+      commits: inferred.decidedBy,
+      unparsed: inferred.unparsed,
+      shifted: inferred.shifted,
+    }
+  }
+  return { flags: merged, reasons }
+}
+
+/**
+ * Under --yes, refuse a major bump that was INFERRED unless --allow-major or
+ * `release.autoMajor` says so: a breaking change ships deliberately, not by
+ * inference alone. An explicit major is never guarded. Pure.
+ */
+function guardMajors(series, { allowMajor = false, autoMajor = false } = {}) {
+  if (allowMajor || autoMajor) return
+  const majors = series.filter((s) => s.cut && s.bumpReason && s.bumpReason.source === 'inferred' && s.bump === 'major')
+  if (majors.length === 0) return
+  const named = majors.map((s) => `${s.name} ← ${describeCommits(s.bumpReason.commits)}`).join('; ')
+  throw new Refusal(
+    `inferred major: ${named} — a breaking change ships deliberately: ` +
+      're-run with --allow-major, give --<series> major, or set release.autoMajor',
+  )
+}
+
+/** `subject (abc1234)`, at most three, then `+N more`. */
+function describeCommits(commits, limit = 3) {
+  const shown = commits.slice(0, limit).map((c) => `${c.subject} (${c.hash.slice(0, 7)})`)
+  if (commits.length > limit) shown.push(`+${commits.length - limit} more`)
+  return shown.join(', ')
+}
+
+/** The plan's explanation of one series' bump, or '' when there is none. */
+function describeBump(s) {
+  const reason = s.bumpReason
+  if (!reason) return ''
+  if (reason.source === 'explicit') return `${s.bump} (given)`
+  const why = reason.commits.length ? describeCommits(reason.commits) : 'no feat or breaking change'
+  return `${s.bump} ← ${why}${reason.shifted ? ' (0.x: one level down)' : ''}`
 }
 
 /**
@@ -726,14 +804,21 @@ function gatherSeries(dir, config, opts) {
     series.push(describe(rootSeriesName(config), 'root', rootJson.version, DEFAULT_SCHEME, own))
   }
 
-  const { cut, states } = resolveChanged(series, opts.flags, opts.skips, opts.force)
+  // --auto fills in the bump for each changed, unflagged, unskipped series.
+  // Explicit flags still win, and resolveChanged runs unchanged on the result.
+  const { flags, reasons } = opts.auto
+    ? applyInferred(series, opts.flags, opts.skips, { zeroMajor: release.zeroMajor })
+    : { flags: opts.flags, reasons: {} }
+  const { cut, states } = resolveChanged(series, flags, opts.skips, opts.force)
   for (const s of series) {
     s.state = states[s.name]
     s.cut = cut.includes(s.name)
     if (!s.cut) continue
+    s.bump = flags[s.name]
+    s.bumpReason = reasons[s.name] || null
     const ctx = gather(dir, {
       package: s.mode === 'package' ? s.name : null,
-      bump: opts.flags[s.name],
+      bump: flags[s.name],
       skipTests: true,
       skipHooks: opts.skipHooks,
       allowPostversion: opts.allowPostversion,
@@ -759,11 +844,24 @@ function formatChangedPlan(run, opts) {
   for (const s of run.series) {
     const base = s.baseTag ? `${s.baseTag}, ${s.commits} commit(s) since` : 'no earlier tag'
     const to = s.cut ? `${s.current} → ${s.version}  tag ${s.tag}` : `${s.current}`
-    lines.push(`  ${s.name.padEnd(width)}  ${s.state.padEnd(9)}  ${to}  (base: ${base})`)
+    const bump = s.cut && s.bumpReason ? `  ${describeBump(s)}` : ''
+    lines.push(`  ${s.name.padEnd(width)}  ${s.state.padEnd(9)}  ${to}  (base: ${base})${bump}`)
+    if (s.cut && s.bumpReason) {
+      for (const u of s.bumpReason.unparsed) {
+        lines.push(`  ${' '.repeat(width)}  unparsed: ${u.hash.slice(0, 7)} ${u.subject}   # counted as patch`)
+      }
+    }
   }
   const cut = run.series.filter((s) => s.cut)
   const forced = cut.filter((s) => s.state === 'unchanged')
   if (forced.length) lines.push(`  note:  --force — cutting ${forced.map((s) => s.name).join(', ')} with no change`)
+  const majors = cut.filter((s) => s.bumpReason && s.bumpReason.source === 'inferred' && s.bump === 'major')
+  if (majors.length && !opts.allowMajor && !run.release.autoMajor) {
+    lines.push(
+      `  note:  inferred major for ${majors.map((s) => s.name).join(', ')} — --yes refuses without --allow-major ` +
+        '(or release.autoMajor)',
+    )
+  }
 
   lines.push('', '  checks, once, before the first bump:')
   if (opts.skipTests) lines.push('    none — --skip-tests')
@@ -805,6 +903,10 @@ function changedSummary(run, commits = {}) {
       tag: s.tag,
       baseTag: s.baseTag,
       commits: s.commits,
+      bump: s.bump,
+      bumpReason: s.bumpReason
+        ? { source: s.bumpReason.source, commits: s.bumpReason.commits, unparsed: s.bumpReason.unparsed }
+        : null,
       commit: commits[s.name] || null,
     }))
 }
@@ -819,6 +921,7 @@ function changedMain(argv, dir, config, out) {
     if (opts.json) console.log(JSON.stringify({ series: changedSummary(run), checks, pushed: false }))
     return 0
   }
+  guardMajors(run.series, { allowMajor: opts.allowMajor, autoMajor: run.release.autoMajor === true })
   const result = cutChanged(dir, run, opts, out)
   if (opts.json) {
     console.log(JSON.stringify({ series: changedSummary(run, result.commits), checks, pushed: result.pushed }))
@@ -965,6 +1068,8 @@ module.exports = {
   nextVersion,
   resolveChecks,
   resolveChanged,
+  applyInferred,
+  guardMajors,
   selectChanges,
   buildPlan,
   formatPlan,

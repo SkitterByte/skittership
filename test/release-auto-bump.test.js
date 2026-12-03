@@ -50,6 +50,8 @@ test('fix!: and a BREAKING CHANGE footer each infer major', () => {
 
 test('0.x under semver (the default) shifts down: breaking → minor, feat → patch', () => {
   assert.strictEqual(inferBump([c('fix!: x')], { current: '0.4.1' }).bump, 'minor')
+  assert.strictEqual(inferBump([c('fix!: x')], { current: '0.4.1' }).shifted, true)
+  assert.strictEqual(inferBump([c('chore: x')], { current: '0.4.1' }).shifted, false)
   assert.strictEqual(inferBump([c('feat: x')], { current: '0.4.1' }).bump, 'patch')
   assert.strictEqual(inferBump([c('chore: x')], { current: '0.4.1' }).bump, 'patch')
   assert.strictEqual(inferBump([c('feat: x')], { current: '0.4.1', zeroMajor: 'semver' }).bump, 'patch')
@@ -74,5 +76,5 @@ test('an unparsed commit beside a feat: minor, and the unparsed one is still lis
 })
 
 test('no commits infer patch with nothing listed (stays silent)', () => {
-  assert.deepStrictEqual(inferBump([], { current: '1.0.0' }), { bump: 'patch', decidedBy: [], unparsed: [] })
+  assert.deepStrictEqual(inferBump([], { current: '1.0.0' }), { bump: 'patch', decidedBy: [], unparsed: [], shifted: false })
 })

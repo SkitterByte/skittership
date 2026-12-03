@@ -11,7 +11,7 @@ const path = require('node:path')
 const { execFileSync, spawnSync } = require('node:child_process')
 
 const ASSET_SCRIPTS = path.join(__dirname, '..', 'assets', 'scripts')
-const { parseChangedArgs, resolveChanged, selectChanges } = require(path.join(ASSET_SCRIPTS, 'release.cjs'))
+const { parseChangedArgs, resolveChanged, selectChanges, applyInferred, guardMajors } = require(path.join(ASSET_SCRIPTS, 'release.cjs'))
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), `skittership-${prefix}-`))
 
@@ -37,6 +37,40 @@ test('parseChangedArgs: refusals', () => {
   assert.throws(() => parseChangedArgs(['--changed', '--root', 'minor', '--root', 'patch']), /--root is given twice/)
   assert.throws(() => parseChangedArgs(['--changed', 'minor']), /usage: release\.cjs --changed/)
   assert.throws(() => parseChangedArgs(['--changed'], ['root', 'yes']), /series "yes" has the same name as a flag/)
+  assert.throws(() => parseChangedArgs(['--changed'], ['root', 'auto']), /series "auto" has the same name as a flag/)
+  assert.throws(() => parseChangedArgs(['--changed', '--allow-major']), /--allow-major needs --auto/)
+})
+
+test('parseChangedArgs: --auto and --allow-major', () => {
+  const opts = parseChangedArgs(['--changed', '--auto', '--allow-major', '--root', 'patch'], ['root'])
+  assert.strictEqual(opts.auto, true)
+  assert.strictEqual(opts.allowMajor, true)
+  assert.deepStrictEqual(opts.flags, { root: 'patch' })
+})
+
+test('applyInferred: changed series inferred, flags win, skips and unchanged left alone', () => {
+  const series = [
+    { name: 'a', changed: true, current: '1.0.0', changes: ['h1\0feat: x\0'] },
+    { name: 'b', changed: true, current: '1.0.0', changes: ['h2\0feat: y\0'] },
+    { name: 'c', changed: true, current: '1.0.0', changes: ['h3\0fix!: z\0'] },
+    { name: 'd', changed: false, current: '1.0.0', changes: [] },
+  ]
+  const { flags, reasons } = applyInferred(series, { b: 'patch' }, ['c'])
+  assert.deepStrictEqual(flags, { a: 'minor', b: 'patch' })
+  assert.strictEqual(reasons.a.source, 'inferred')
+  assert.deepStrictEqual(reasons.a.commits, [{ hash: 'h1', subject: 'feat: x' }])
+  assert.strictEqual(reasons.b.source, 'explicit')
+  assert.ok(!('c' in reasons) && !('d' in reasons))
+})
+
+test('guardMajors: an inferred major refuses unless allowed; explicit majors pass', () => {
+  const inferred = { name: 'root', cut: true, bump: 'major', bumpReason: { source: 'inferred', commits: [{ hash: 'abcdef12', subject: 'fix!: x' }] } }
+  assert.throws(() => guardMajors([inferred]), /inferred major: root ← fix!: x \(abcdef1\) — .*--allow-major/)
+  assert.doesNotThrow(() => guardMajors([inferred], { allowMajor: true }))
+  assert.doesNotThrow(() => guardMajors([inferred], { autoMajor: true }))
+  const explicit = { ...inferred, bumpReason: { source: 'explicit', commits: [] } }
+  assert.doesNotThrow(() => guardMajors([explicit]))
+  assert.doesNotThrow(() => guardMajors([{ ...inferred, cut: false }]))
 })
 
 const S = (name, changed, baseTag = `${name}@1.0.0`) => ({ name, changed, baseTag })
@@ -265,7 +299,18 @@ test('--json prints the planned series on stdout', () => {
   const r = release(dir, ['--changed', '--pkg', 'patch', '--json'])
   assert.strictEqual(r.status, 0, r.out)
   assert.deepStrictEqual(JSON.parse(r.stdout), {
-    series: [{ name: 'pkg', version: '1.0.1', tag: 'pkg@1.0.1', baseTag: 'pkg@1.0.0', commits: 1, commit: null }],
+    series: [
+      {
+        name: 'pkg',
+        version: '1.0.1',
+        tag: 'pkg@1.0.1',
+        baseTag: 'pkg@1.0.0',
+        commits: 1,
+        bump: 'patch',
+        bumpReason: null,
+        commit: null,
+      },
+    ],
     checks: ['release.test'],
     pushed: false,
   })
@@ -444,4 +489,134 @@ test('--json after a cut prints each series with its commit', () => {
   assert.strictEqual(result.series[1].commit, git('rev-parse', 'HEAD'))
   assert.deepStrictEqual(result.checks, ['release.test'])
   assert.strictEqual(result.pushed, false)
+})
+
+// --- --auto -------------------------------------------------------------------
+
+test('--auto: chore/ci/test commits and Release-Note: none plan patch', () => {
+  const { dir, commit } = repo()
+  commit('src/a.js', 'chore: tidy')
+  commit('src/b.js', 'ci: cache')
+  commit('src/c.js', 'test: more\n\nRelease-Note: none')
+  const r = release(dir, ['--changed', '--auto'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /root +changed +1\.0\.0 → 1\.0\.1 .* patch ← no feat or breaking change/)
+})
+
+test('--auto: one feat plans minor and the plan names that commit', () => {
+  const { dir, git, commit } = repo()
+  commit('src/a.js', 'fix: a\n\nRelease-Note: A is fixed.')
+  commit('src/b.js', 'feat(tasks): sort-by')
+  const hash = git('rev-parse', '--short=7', 'HEAD')
+  const r = release(dir, ['--changed', '--auto'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, new RegExp(`root +changed +1\\.0\\.0 → 1\\.1\\.0 .* minor ← feat\\(tasks\\): sort-by \\(${hash}\\)`))
+})
+
+test('--auto: fix!: plans major, --yes refuses until --allow-major or autoMajor, and the refusal cuts nothing', () => {
+  const { dir, git, commit } = repo()
+  commit('src/a.js', 'fix!: drop the old flag')
+  const head = git('rev-parse', 'HEAD')
+
+  const plan = release(dir, ['--changed', '--auto'])
+  assert.strictEqual(plan.status, 0, plan.out)
+  assert.match(plan.out, /root +changed +1\.0\.0 → 2\.0\.0 .* major ← fix!: drop the old flag/)
+  assert.match(plan.out, /note: +inferred major for root — --yes refuses without --allow-major/)
+
+  const refused = release(dir, ['--changed', '--auto', '--yes'])
+  assert.strictEqual(refused.status, 1, refused.out)
+  assert.match(refused.out, /✖ release: inferred major: root ← fix!: drop the old flag/)
+  assert.strictEqual(git('rev-parse', 'HEAD'), head)
+  assert.deepStrictEqual(tags(git), ['pkg@1.0.0', 'v1.0.0'])
+  assert.strictEqual(git('status', '--porcelain'), '')
+
+  const allowed = release(dir, ['--changed', '--auto', '--allow-major', '--yes'])
+  assert.strictEqual(allowed.status, 0, allowed.out)
+  assert.ok(tags(git).includes('v2.0.0'), allowed.out)
+})
+
+test('--auto: release.autoMajor lets an inferred major through', () => {
+  const { dir, git, commit } = repo({ release: { autoMajor: true } })
+  commit('src/a.js', 'feat!: new api')
+  const r = release(dir, ['--changed', '--auto', '--yes'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.ok(tags(git).includes('v2.0.0'), r.out)
+})
+
+test('--auto: an explicit major is not guarded', () => {
+  const { dir, git, commit } = repo()
+  commit('src/a.js', 'fix: a')
+  const r = release(dir, ['--changed', '--auto', '--root', 'major', '--yes'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.ok(tags(git).includes('v2.0.0'), r.out)
+})
+
+test('--auto: two series with different inferred bumps are each cut in one run', () => {
+  const { dir, git, commit } = repo()
+  commit('packages/pkg/a.js', 'fix(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+  const r = release(dir, ['--changed', '--auto', '--yes'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.deepStrictEqual(tags(git), ['pkg@1.0.0', 'pkg@1.0.1', 'v1.0.0', 'v1.1.0'])
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'packages/pkg/package.json'), 'utf8')).version, '1.0.1')
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version, '1.1.0')
+})
+
+test('--auto: an explicit flag overrides inference, and --skip still skips', () => {
+  const { dir, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  commit('src/b.js', 'feat(core): b')
+  const r = release(dir, ['--changed', '--auto', '--root', 'patch', '--skip', 'pkg'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /root +changed +1\.0\.0 → 1\.0\.1 .* patch \(given\)/)
+  assert.match(r.out, /pkg +skipped/)
+  assert.doesNotMatch(r.out, /pkg@1\.1\.0/)
+})
+
+test('--auto: an unparsed commit counts as patch and is listed', () => {
+  const { dir, commit } = repo()
+  commit('src/a.js', 'Update some things')
+  const r = release(dir, ['--changed', '--auto'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /root +changed +1\.0\.0 → 1\.0\.1 .* patch ← no feat or breaking change/)
+  assert.match(r.out, /unparsed: [0-9a-f]{7} Update some things +# counted as patch/)
+})
+
+test('--auto: a 0.x series shifts down a level under the default zeroMajor', () => {
+  const { dir, git, commit } = repo()
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'app', version: '0.3.0' }, null, 2) + '\n')
+  git('add', '--', 'package.json')
+  git('commit', '-q', '-m', 'chore: zero')
+  git('tag', 'v0.3.0')
+  commit('src/a.js', 'fix!: x')
+  const r = release(dir, ['--changed', '--auto', '--skip', 'pkg'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /root +changed +0\.3\.0 → 0\.4\.0 .* minor ← fix!: x \([0-9a-f]{7}\) \(0\.x: one level down\)/)
+})
+
+test('--auto --json carries bump and bumpReason per series', () => {
+  const { dir, git, commit } = repo()
+  commit('src/b.js', 'feat(core): b')
+  const hash = git('rev-parse', '--short', 'HEAD') // the walk's %h
+  const r = release(dir, ['--changed', '--auto', '--json'])
+  assert.strictEqual(r.status, 0, r.out)
+  const [root] = JSON.parse(r.stdout).series
+  assert.strictEqual(root.name, 'root')
+  assert.strictEqual(root.bump, 'minor')
+  assert.deepStrictEqual(root.bumpReason, {
+    source: 'inferred',
+    commits: [{ hash, subject: 'feat(core): b' }],
+    unparsed: [],
+  })
+})
+
+test('--auto: an unchanged series is not bumped and not reported as needing one — stays silent', () => {
+  const { dir, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  const r = release(dir, ['--changed', '--auto', '--json'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /root +unchanged +1\.0\.0 +\(base/)
+  assert.doesNotMatch(r.out, /changed with no bump/)
+  assert.doesNotMatch(r.out, /root .*←/)
+  assert.deepStrictEqual(JSON.parse(r.stdout).series.map((s) => s.name), ['pkg'])
 })

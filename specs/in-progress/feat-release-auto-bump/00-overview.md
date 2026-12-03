@@ -126,7 +126,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 | # | Phase | Status | File |
 |---|-------|--------|------|
 | 1 | Inference core + config keys | ✅ | [01-inference-core.md](01-inference-core.md) |
-| 2 | `--changed --auto`: plan, JSON, major guard, cut | ⬜ | [02-changed-auto.md](02-changed-auto.md) |
+| 2 | `--changed --auto`: plan, JSON, major guard, cut | ✅ | [02-changed-auto.md](02-changed-auto.md) |
 | 3 | Single-series `auto` + docs | ⬜ | [03-single-series-and-docs.md](03-single-series-and-docs.md) |
 
 ## Open questions
@@ -143,3 +143,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   validation tests live in release-checks.test.js, not config.test.js.
   `update` also refreshed a stale `.skittership-manifest.json` (it held 2.2.0
   hashes).
+- 2026-12-03 — Phase 2: `inferBump` also returns `shifted`, so the plan can
+  say `(0.x: one level down)`. The walk excludes merges (`--no-merges`), so
+  `unparsed` catches free-form subjects only. The JSON `bumpReason` is null
+  without `--auto`.

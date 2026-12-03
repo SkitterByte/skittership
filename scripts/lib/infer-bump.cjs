@@ -39,7 +39,8 @@ function hashOf(line) {
 /**
  * @param {string[]} lines  `hash\0subject\0body` commit lines
  * @param {{ current?: string, zeroMajor?: 'semver'|'strict' }} [opts]
- * @returns {{ bump: 'patch'|'minor'|'major', decidedBy: {hash, subject}[], unparsed: {hash, subject}[] }}
+ * @returns {{ bump: 'patch'|'minor'|'major', decidedBy: {hash, subject}[], unparsed: {hash, subject}[], shifted: boolean }}
+ *   `shifted` is true when the 0.x rule moved the bump down a level.
  */
 function inferBump(lines, { current = null, zeroMajor = 'semver' } = {}) {
   const breaking = []
@@ -59,9 +60,10 @@ function inferBump(lines, { current = null, zeroMajor = 'semver' } = {}) {
   let level = breaking.length ? 2 : feats.length ? 1 : 0
   const decidedBy = breaking.length ? breaking : feats.length ? feats : []
   const preOne = typeof current === 'string' && /^0\.\d+\.\d+/.test(current)
-  if (preOne && zeroMajor === 'semver' && level > 0) level -= 1
+  const shifted = preOne && zeroMajor === 'semver' && level > 0
+  if (shifted) level -= 1
 
-  return { bump: LEVELS[level], decidedBy, unparsed }
+  return { bump: LEVELS[level], decidedBy, unparsed, shifted }
 }
 
 module.exports = { inferBump, ZERO_MAJOR_MODES }
