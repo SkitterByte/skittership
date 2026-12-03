@@ -28,6 +28,7 @@ const SHARED_LIB = [
   path.join('scripts', 'lib', 'git-commits.cjs'),
   path.join('scripts', 'lib', 'config.cjs'),
   path.join('scripts', 'lib', 'hotfix-carry.cjs'),
+  path.join('scripts', 'lib', 'infer-bump.cjs'),
 ]
 const CHANGELOG_SCRIPT = path.join('scripts', 'generate-changelog.cjs')
 const RELEASES_SCRIPT = path.join('scripts', 'generate-releases.cjs')

@@ -1,16 +1,17 @@
 {
-  "installedVersion": "2.2.0",
+  "installedVersion": "3.1.0",
   "files": {
     ".claude/rules/commit-messages.md": "sha256-b9473321d2eefe44435d26a7b4c1934d9e7304ad12a285776f48d2c29d15d673",
     ".claude/skills/commit/SKILL.md": "sha256-bca6221144145870a474787132bc2de44c4d2c8e1888d7369ba9d0ce9d61453d",
     "scripts/approve-release.cjs": "sha256-25b15ca6e260b26ee69d1d591956f73f204e35f799ad1ccada5540fd57b639e1",
     "scripts/check-release-index.cjs": "sha256-2f0e97eacaae060643782e2da51f68343962c68a34bbfe54098d3e5d9a0f4601",
-    "scripts/generate-changelog.cjs": "sha256-2526b76924d15bb600b73cb61c507e64be0b1eb2ea651ea1ff619b0f54f5de0b",
-    "scripts/generate-releases.cjs": "sha256-349c77d0252e153245ddf85daca27427b6bf8347cf16e5319b528cac2c07ad3e",
-    "scripts/lib/config.cjs": "sha256-f1ee7d522102e4804dcca48fef93b48024330a0bc61be78eb6e5f0244a66bc0b",
-    "scripts/lib/git-commits.cjs": "sha256-1f262a99d5def6bc3f60a8f729419a7a37123f44acbc548036638f2030899b2c",
+    "scripts/generate-changelog.cjs": "sha256-625628fcfb7be6e8fb7691de6a6ae892f126c2c09f72dd0fe5cdbc6679e3cdb3",
+    "scripts/generate-releases.cjs": "sha256-c490893fd8c228cd1776141e8afc3aededd1efba68463911983672241d1c0b71",
+    "scripts/lib/config.cjs": "sha256-c43f9361e5970e48903416e0dd47f57270dd325bc78e9bc6b9ce0dc379e2e7aa",
+    "scripts/lib/git-commits.cjs": "sha256-3fa522f6196125f77a6dc71d2563f7d80325bb1f9cd0b20dbb9b8bc163d1cbae",
     "scripts/lib/hotfix-carry.cjs": "sha256-23a0389160658e796327da2e440840003f68fe49d3241c1537b80d71d3479f86",
+    "scripts/lib/infer-bump.cjs": "sha256-b41a11c5ef6eed9a3ab86f5596af8f36de9c1657a438892b83ce605dd954d105",
     "scripts/release-hotfix.cjs": "sha256-893d3747e8a609f5d54d57c9d7711c4265d81561bc915c065a6024b51af4d86d",
-    "scripts/release.cjs": "sha256-796eb76c31aa023b67ff7ee8a6e003bc4891177ca78ba4d440284327b04fe2fe"
+    "scripts/release.cjs": "sha256-d8aa8a9c6cfc000fef4a95f249ad497f284b5398c92e317d6a96d38a4f7c904a"
   }
 }

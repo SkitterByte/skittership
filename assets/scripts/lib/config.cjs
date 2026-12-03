@@ -71,6 +71,14 @@
  *
  * `release.changeIgnore` is opt-in: path globs `release.cjs --changed` ignores
  * when deciding whether a series changed. The notes generators never read it.
+ *
+ * `release.autoMajor` (default false) lets `release.cjs --auto --yes` cut a
+ * major bump it INFERRED without `--allow-major`. An explicit `major` is
+ * never guarded.
+ *
+ * `release.zeroMajor` (`"semver"`, the default, or `"strict"`) is how `--auto`
+ * treats a 0.x series: under semver a breaking change is minor and a feat is
+ * patch; strict applies the >=1.0 rule.
  */
 
 const { readFileSync } = require('node:fs')
@@ -325,6 +333,12 @@ function validateRelease(release) {
       release.changeIgnore.some((g) => typeof g !== 'string' || !g.trim()))
   ) {
     throw releaseError('.changeIgnore must be a non-empty array of path globs')
+  }
+  if (release.autoMajor !== undefined && typeof release.autoMajor !== 'boolean') {
+    throw releaseError('.autoMajor must be true or false')
+  }
+  if (release.zeroMajor !== undefined && !['semver', 'strict'].includes(release.zeroMajor)) {
+    throw releaseError('.zeroMajor must be "semver" or "strict"')
   }
   return release
 }

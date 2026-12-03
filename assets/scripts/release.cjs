@@ -672,24 +672,26 @@ function releaseCommitMatcher(schemes, existingTags) {
 }
 
 /**
- * How many walked `{ line, files }` commits change this series: drop
+ * The walked `{ line, files }` commits that change this series: drop
  * `changeIgnore` files and this tool's release commits, then judge what is
- * left with the series' attribution. Pure.
+ * left with the series' attribution. Returns their `hash\0subject\0body`
+ * lines, which are both the change count and what `--auto` infers a bump
+ * from, so the two can never disagree. Pure.
  *
  * BLIND SPOT: a commit with NO changed paths (an empty commit) has nothing to
  * ignore and is judged by the attribution alone — kept by the root, as the
  * notes walk keeps it, because "cannot tell" goes to "changed", never to a
  * release silently skipped.
  */
-function countChanges(walked, { own, ignore = () => false, isReleaseCommit = () => false }) {
-  let count = 0
+function selectChanges(walked, { own, ignore = () => false, isReleaseCommit = () => false }) {
+  const kept = []
   for (const { line, files } of walked) {
     if (isReleaseCommit(line.split('\0')[1] || '')) continue
-    const kept = files.filter((f) => !ignore(f))
-    if (files.length > 0 && kept.length === 0) continue
-    if (own(kept)) count += 1
+    const left = files.filter((f) => !ignore(f))
+    if (files.length > 0 && left.length === 0) continue
+    if (own(left)) kept.push(line)
   }
-  return count
+  return kept
 }
 
 /** Every series: root (when its package.json has a version) then each package. */
@@ -705,9 +707,10 @@ function gatherSeries(dir, config, opts) {
   const describe = (name, mode, current, scheme, own) => {
     const baseTag = nearestAncestorTag('HEAD', scheme)
     const walked = getCommitsBetween(baseTag, 'HEAD', { withFiles: true })
-    const commits = countChanges(walked, { own, ignore, isReleaseCommit })
+    const changes = selectChanges(walked, { own, ignore, isReleaseCommit })
+    const commits = changes.length
     // No earlier tag: everything is unreleased, so it counts as changed.
-    return { name, mode, current, baseTag, commits, changed: baseTag === null || commits > 0 }
+    return { name, mode, current, baseTag, commits, changes, changed: baseTag === null || commits > 0 }
   }
 
   const series = []
@@ -962,7 +965,7 @@ module.exports = {
   nextVersion,
   resolveChecks,
   resolveChanged,
-  countChanges,
+  selectChanges,
   buildPlan,
   formatPlan,
   checkHashes,

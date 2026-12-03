@@ -60,6 +60,7 @@ test('a fresh init writes a manifest naming every managed file', async () => {
     'scripts/lib/git-commits.cjs',
     'scripts/lib/config.cjs',
     'scripts/lib/hotfix-carry.cjs',
+    'scripts/lib/infer-bump.cjs',
     'scripts/generate-changelog.cjs',
     'scripts/generate-releases.cjs',
     'scripts/check-release-index.cjs',

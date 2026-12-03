@@ -10,7 +10,7 @@ github_url: "https://github.com/SkitterByte/skittership/issues/20"
 > **Tracker:** https://github.com/SkitterByte/skittership/issues/20
 > **Author:** Reuben Greaves
 > **Raised:** 2026-12-03
-> **Area:** scripts/release.cjs, scripts/lib/infer-bump.cjs (new), scripts/lib/config.cjs, README.md, test/release-auto-bump.test.js (new), test/release-changed.test.js, test/config.test.js
+> **Area:** assets/scripts/release.cjs, assets/scripts/lib/infer-bump.cjs (new), assets/scripts/lib/config.cjs, src/init.js, scripts/ (installed copies), README.md, test/release-auto-bump.test.js (new), test/release-changed.test.js, test/release-checks.test.js
 
 ## Summary
 
@@ -115,7 +115,7 @@ as before.
 | Config key | add | `release.autoMajor` (boolean, default false) |
 | Config key | add | `release.zeroMajor` (`"semver"` \| `"strict"`, default `"semver"`) |
 | Business rule | add | breaking → major · feat → minor · else patch; 0.x shift under semver |
-| Module | add | `scripts/lib/infer-bump.cjs` → `inferBump` |
+| Module | add | `scripts/lib/infer-bump.cjs` → `inferBump` (shipped via `SHARED_LIB`) |
 | Module | update | `countChanges` → `selectChanges` (returns commits) |
 
 ## Phases
@@ -125,7 +125,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 
 | # | Phase | Status | File |
 |---|-------|--------|------|
-| 1 | Inference core + config keys | ⬜ | [01-inference-core.md](01-inference-core.md) |
+| 1 | Inference core + config keys | ✅ | [01-inference-core.md](01-inference-core.md) |
 | 2 | `--changed --auto`: plan, JSON, major guard, cut | ⬜ | [02-changed-auto.md](02-changed-auto.md) |
 | 3 | Single-series `auto` + docs | ⬜ | [03-single-series-and-docs.md](03-single-series-and-docs.md) |
 
@@ -137,3 +137,9 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 
 - 2026-12-03 — Spec created. Narrowed the ask: a `Release-Note:` footer does
   not promote the bump (Decision 1).
+- 2026-12-03 — Phase 1: the source is `assets/scripts/`, and `scripts/` holds
+  installed copies (checked by dogfood-install.test.js), so the new lib is
+  also registered in `SHARED_LIB` for consumer installs. The `release.*`
+  validation tests live in release-checks.test.js, not config.test.js.
+  `update` also refreshed a stale `.skittership-manifest.json` (it held 2.2.0
+  hashes).

@@ -11,7 +11,7 @@ const path = require('node:path')
 const { execFileSync, spawnSync } = require('node:child_process')
 
 const ASSET_SCRIPTS = path.join(__dirname, '..', 'assets', 'scripts')
-const { parseChangedArgs, resolveChanged, countChanges } = require(path.join(ASSET_SCRIPTS, 'release.cjs'))
+const { parseChangedArgs, resolveChanged, selectChanges } = require(path.join(ASSET_SCRIPTS, 'release.cjs'))
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), `skittership-${prefix}-`))
 
@@ -73,7 +73,7 @@ test('resolveChanged: unknown series, a flag plus a skip, and nothing to cut ref
   assert.throws(() => resolveChanged(series, {}, [], false), /nothing to cut/)
 })
 
-test('countChanges: ignored files, release commits and the attribution', () => {
+test('selectChanges: ignored files, release commits and the attribution', () => {
   const c = (subject, files) => ({ line: `h\0${subject}\0`, files })
   const walked = [
     c('feat: a', ['src/a.js']),
@@ -83,9 +83,15 @@ test('countChanges: ignored files, release commits and the attribution', () => {
   ]
   const ignore = (f) => f.startsWith('specs/')
   const isReleaseCommit = (s) => s === 'chore(release): pkg@1.0.1'
-  assert.strictEqual(countChanges(walked, { own: () => true, ignore, isReleaseCommit }), 2)
-  assert.strictEqual(countChanges(walked, { own: (files) => files.some((f) => f.startsWith('src/')), ignore, isReleaseCommit }), 1)
-  assert.strictEqual(countChanges(walked, { own: () => true }), 4)
+  assert.deepStrictEqual(selectChanges(walked, { own: () => true, ignore, isReleaseCommit }), [
+    'h\0feat: a\0',
+    'h\0chore: empty\0',
+  ])
+  assert.deepStrictEqual(
+    selectChanges(walked, { own: (files) => files.some((f) => f.startsWith('src/')), ignore, isReleaseCommit }),
+    ['h\0feat: a\0'],
+  )
+  assert.strictEqual(selectChanges(walked, { own: () => true }).length, 4)
 })
 
 // --- fixture: a root series and one package -----------------------------------

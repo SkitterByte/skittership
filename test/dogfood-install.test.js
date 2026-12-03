@@ -37,6 +37,7 @@ function installedPairs() {
     path.join('scripts', 'release-hotfix.cjs'),
     path.join('scripts', 'lib', 'git-commits.cjs'),
     path.join('scripts', 'lib', 'config.cjs'),
+    path.join('scripts', 'lib', 'infer-bump.cjs'),
   ]) {
     pairs.push([path.join('assets', script), script])
   }

@@ -25,18 +25,20 @@ function configIn(obj) {
   return dir
 }
 
-test('release.checks, changeIgnore and rootName are kept as written', () => {
+test('release.checks, changeIgnore, rootName, autoMajor and zeroMajor are kept as written', () => {
   const release = {
     rootName: 'ereqs',
     checks: { shared: { command: 'sh a.sh', series: '*' }, api: { command: 'sh b.sh', series: ['api'] } },
     changeIgnore: ['specs/**'],
+    autoMajor: true,
+    zeroMajor: 'strict',
   }
   const cfg = loadConfig(configIn({ packages: { api: {} }, release }))
   assert.deepStrictEqual(cfg.release, release)
   assert.deepStrictEqual(seriesNames(cfg), ['ereqs', 'api'])
 })
 
-test('malformed release.checks, changeIgnore or rootName refuse', () => {
+test('malformed release.checks, changeIgnore, rootName, autoMajor or zeroMajor refuse', () => {
   const bad = [
     [{ checks: [] }, /release\.checks must be an object/],
     [{ checks: { a: 'sh a.sh' } }, /release\.checks\.a must be \{ command, series \}/],
@@ -46,6 +48,9 @@ test('malformed release.checks, changeIgnore or rootName refuse', () => {
     [{ changeIgnore: [] }, /changeIgnore must be a non-empty array/],
     [{ changeIgnore: ['ok', 3] }, /changeIgnore must be a non-empty array/],
     [{ rootName: 'has space' }, /rootName must be a name/],
+    [{ autoMajor: 'yes' }, /autoMajor must be true or false/],
+    [{ zeroMajor: 'loose' }, /zeroMajor must be "semver" or "strict"/],
+    [{ zeroMajor: true }, /zeroMajor must be "semver" or "strict"/],
   ]
   for (const [release, re] of bad) {
     assert.throws(() => loadConfig(configIn({ release })), re, JSON.stringify(release))
