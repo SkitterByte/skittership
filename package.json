@@ -36,7 +36,7 @@
     "test": "node --test",
     "prepublishOnly": "node --test",
     "version": "node scripts/generate-changelog.cjs && node scripts/generate-releases.cjs && git add CHANGELOG.md RELEASES.md && node scripts/check-release-index.cjs",
-    "postversion": "git push --follow-tags",
+    "postversion": "node scripts/install-global.cjs && git push --follow-tags",
     "changelog": "node scripts/generate-changelog.cjs",
     "changelog:retro": "node scripts/generate-changelog.cjs --retro",
     "releases": "node scripts/generate-releases.cjs",
@@ -44,7 +44,8 @@
     "approve": "node scripts/approve-release.cjs",
     "staged": "npm stage list",
     "release:hotfix": "node scripts/release-hotfix.cjs",
-    "release": "node scripts/release.cjs"
+    "release": "node scripts/release.cjs",
+    "install:global": "node scripts/install-global.cjs"
   },
   "repository": {
     "type": "git",
