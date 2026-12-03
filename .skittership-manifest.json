@@ -12,6 +12,6 @@
     "scripts/lib/hotfix-carry.cjs": "sha256-23a0389160658e796327da2e440840003f68fe49d3241c1537b80d71d3479f86",
     "scripts/lib/infer-bump.cjs": "sha256-cd8c286672b4433ef9f155e703ae7424e43cc73166bb7c682700f4620ade16c3",
     "scripts/release-hotfix.cjs": "sha256-893d3747e8a609f5d54d57c9d7711c4265d81561bc915c065a6024b51af4d86d",
-    "scripts/release.cjs": "sha256-820cbf67aad8f81cd93608d0fc9aa47bc153c8f58e7165d9d01086c27e4f75de"
+    "scripts/release.cjs": "sha256-da01e1c80c91d0350ed48b61466f62f3d8e13d18c9aae1525d21dbf3225ae63d"
   }
 }

@@ -4,8 +4,8 @@
 /**
  * Cut a release: plan by default, cut with --yes, push only with --push.
  *
- *   node scripts/release.cjs [<package>] <patch|minor|major|x.y.z> [--yes] [--push]
- *                            [--skip-tests] [--skip-hooks] [--allow-postversion] [--json]
+ *   node scripts/release.cjs [<package>] <patch|minor|major|auto|x.y.z> [--yes] [--push]
+ *                            [--allow-major] [--skip-tests] [--skip-hooks] [--allow-postversion] [--json]
  *   node scripts/release.cjs check-hashes [<ref>]
  *
  * Escalating levels — a bare run changes nothing:
@@ -43,9 +43,19 @@
  * history being tagged is WARNED about — a rebase rewrites hashes and leaves
  * those records pointing at nothing. It never stops a release.
  *
+ * `auto` infers the bump from the series' commits since its last tag (the same
+ * commits `--changed` counts): a breaking change → major, any `feat` → minor,
+ * else patch. A `Release-Note:` footer never promotes. A commit that is not
+ * Conventional counts as patch and is listed as `unparsed`. On a 0.x series
+ * `release.zeroMajor: "semver"` (the default) moves each down a level
+ * (breaking → minor, feat → patch); `"strict"` does not. Under --yes an
+ * INFERRED major refuses unless --allow-major or `release.autoMajor: true`;
+ * an explicit `major` is never guarded. `auto` with nothing changed refuses.
+ * --json adds {bump, bumpReason: {source, commits, unparsed}}.
+ *
  * `--changed` cuts every series that changed, in one run:
  *
- *   node scripts/release.cjs --changed --<series> <patch|minor|major|x.y.z> [--<series> …]
+ *   node scripts/release.cjs --changed [--auto [--allow-major]] --<series> <patch|minor|major|x.y.z> [--<series> …]
  *                            [--skip <series>]… [--force] [--yes] [--push] [--json]
  *
  * The series are the root (`release.rootName`, default `root`) and every
@@ -53,10 +63,13 @@
  * touches its paths (a package's `paths`; for the root, everything outside
  * `excludePaths`), after dropping `release.changeIgnore` files and this
  * script's own `chore(release): <tag>` commits. Every changed series needs a
- * bump flag or `--skip`; a flag on an unchanged one needs `--force`. The
+ * bump flag or `--skip` — or `--auto`, which gives each the bump `auto` would,
+ * with explicit flags still winning; a flag on an unchanged one needs
+ * `--force`. The
  * checks run once, before the first bump; then each package is cut, then the
  * root through `<pm> version` with RELEASE_CHECKS_DONE=1. A failed cut keeps
- * the earlier ones. --json prints {series: [...], checks, pushed}.
+ * the earlier ones. --json prints {series: [...], checks, pushed}; each series
+ * carries `bump` and `bumpReason` (null without --auto).
  *
  * --json prints {package, version, tag, baseTag, commit, pushed} on stdout and
  * everything else — child output included — on stderr. Every refusal is one
@@ -94,11 +107,13 @@ function parseArgs(argv, packageNames = []) {
     skipTests: false,
     skipHooks: false,
     allowPostversion: false,
+    allowMajor: false,
     json: false,
   }
   const positional = []
   for (const arg of argv) {
     if (arg === '--yes') opts.yes = true
+    else if (arg === '--allow-major') opts.allowMajor = true
     else if (arg === '--push') opts.push = true
     else if (arg === '--skip-tests') opts.skipTests = true
     else if (arg === '--skip-hooks') opts.skipHooks = true
@@ -109,9 +124,12 @@ function parseArgs(argv, packageNames = []) {
   }
   if (positional.length > 0 && packageNames.includes(positional[0])) opts.package = positional.shift()
   if (positional.length !== 1) {
-    throw new Refusal('usage: release.cjs [<package>] <patch|minor|major|x.y.z> [--yes] [--push]')
+    throw new Refusal('usage: release.cjs [<package>] <patch|minor|major|auto|x.y.z> [--yes] [--push]')
   }
   opts.bump = positional[0]
+  if (opts.allowMajor && opts.bump !== 'auto') {
+    throw new Refusal('--allow-major needs auto: it allows an inferred major, and nothing is inferred without it')
+  }
   // --push without --yes would push a release that was never cut.
   if (opts.push && !opts.yes) throw new Refusal('--push needs --yes: there is nothing to push until the release is cut')
   return opts
@@ -306,6 +324,15 @@ function formatHashResults(results, ref) {
 function formatPlan(plan, ctx) {
   const lines = [`release: ${plan.name}  ${ctx.current} → ${plan.version}`, `  tag:   ${plan.tag}`]
   lines.push(`  base:  ${plan.baseTag || '(first release — no earlier tag)'}`)
+  if (ctx.bumpReason) {
+    lines.push(`  bump:  ${describeBump({ bump: ctx.bump, bumpReason: ctx.bumpReason })}`)
+    for (const u of ctx.bumpReason.unparsed) {
+      lines.push(`         unparsed: ${u.hash.slice(0, 7)} ${u.subject}   # counted as patch`)
+    }
+    if (ctx.bump === 'major' && !ctx.allowMajor && !ctx.release.autoMajor) {
+      lines.push('  note:  inferred major — --yes refuses without --allow-major (or release.autoMajor)')
+    }
+  }
   if (plan.mode === 'package' && !ctx.needsBump) {
     lines.push(`  note:  version already ${plan.version} — tagging it, no bump`)
   }
@@ -772,36 +799,99 @@ function selectChanges(walked, { own, ignore = () => false, isReleaseCommit = ()
   return kept
 }
 
-/** Every series: root (when its package.json has a version) then each package. */
-function gatherSeries(dir, config, opts) {
+/**
+ * How a series' changes are told apart, shared by `--changed` and
+ * single-series `auto` so both see the same commit set: the packages, the
+ * `changeIgnore` matcher and this tool's release-commit matcher.
+ */
+function changeContext(dir, config) {
   const release = config.release || {}
-  const packageNames = Object.keys(config.packages || {})
-  const packages = packageNames.map((n) => resolvePackage(config, n))
+  const packages = Object.keys(config.packages || {}).map((n) => resolvePackage(config, n))
   const ignoreGlobs = (release.changeIgnore || []).map(globMatcher)
   const ignore = (f) => ignoreGlobs.some((g) => g(f))
   const existingTags = new Set((tryGit(dir, 'tag', '--list') || '').split('\n').filter(Boolean))
   const isReleaseCommit = releaseCommitMatcher([DEFAULT_SCHEME, ...packages.map((p) => p.scheme)], existingTags)
+  return { packages, ignore, isReleaseCommit }
+}
 
-  const describe = (name, mode, current, scheme, own) => {
-    const baseTag = nearestAncestorTag('HEAD', scheme)
-    const walked = getCommitsBetween(baseTag, 'HEAD', { withFiles: true })
-    const changes = selectChanges(walked, { own, ignore, isReleaseCommit })
-    const commits = changes.length
-    // No earlier tag: everything is unreleased, so it counts as changed.
-    return { name, mode, current, baseTag, commits, changes, changed: baseTag === null || commits > 0 }
+/** One series' base tag and the commits that change it since. */
+function describeSeries(cc, { name, mode, current, scheme, own }) {
+  const baseTag = nearestAncestorTag('HEAD', scheme)
+  const walked = getCommitsBetween(baseTag, 'HEAD', { withFiles: true })
+  const changes = selectChanges(walked, { own, ignore: cc.ignore, isReleaseCommit: cc.isReleaseCommit })
+  const commits = changes.length
+  // No earlier tag: everything is unreleased, so it counts as changed.
+  return { name, mode, current, baseTag, commits, changes, changed: baseTag === null || commits > 0 }
+}
+
+/** The attribution `own` for a package series, or for the root. */
+function ownFor(config, cc, packageName) {
+  if (packageName) return attributionFor(cc.packages.find((p) => p.name === packageName), cc.packages).own
+  return config.excludePaths ? exclusionFor(config.excludePaths).own : () => true
+}
+
+/**
+ * Single-series `auto`: infer the bump for one series (a package, or the root
+ * when `packageName` is null) over the same commits `--changed` would use.
+ * Refuses when nothing changed: there is no bump to give it.
+ */
+function inferSingle(dir, config, packageName) {
+  const cc = changeContext(dir, config)
+  const release = config.release || {}
+  let current
+  let scheme = DEFAULT_SCHEME
+  if (packageName) {
+    const pkg = resolvePackage(config, packageName)
+    scheme = pkg.scheme
+    const json = pkg.dir ? readJson(join(dir, `${pkg.dir.replace(/\/+$/, '')}/package.json`)) : null
+    current = json && json.version
+  } else {
+    const json = readJson(join(dir, 'package.json'))
+    current = json && json.version
   }
+  const s = describeSeries(cc, {
+    name: packageName || rootSeriesName(config),
+    mode: packageName ? 'package' : 'root',
+    current,
+    scheme,
+    own: ownFor(config, cc, packageName),
+  })
+  if (!s.changed) throw new Refusal(`nothing changed since ${s.baseTag} — nothing to infer`)
+  const { flags, reasons } = applyInferred([s], {}, [], { zeroMajor: release.zeroMajor })
+  return { bump: flags[s.name], bumpReason: reasons[s.name] }
+}
+
+/** Every series: root (when its package.json has a version) then each package. */
+function gatherSeries(dir, config, opts) {
+  const release = config.release || {}
+  const cc = changeContext(dir, config)
 
   const series = []
-  for (const pkg of packages) {
+  for (const pkg of cc.packages) {
     const json = pkg.dir ? readJson(join(dir, `${pkg.dir.replace(/\/+$/, '')}/package.json`)) : null
-    series.push(describe(pkg.name, 'package', json && json.version, pkg.scheme, attributionFor(pkg, packages).own))
+    series.push(
+      describeSeries(cc, {
+        name: pkg.name,
+        mode: 'package',
+        current: json && json.version,
+        scheme: pkg.scheme,
+        own: ownFor(config, cc, pkg.name),
+      }),
+    )
   }
   // A versionless root (a private monorepo shell) has nothing to release, so
   // it is no series here.
   const rootJson = readJson(join(dir, 'package.json'))
   if (rootJson && rootJson.version) {
-    const own = config.excludePaths ? exclusionFor(config.excludePaths).own : () => true
-    series.push(describe(rootSeriesName(config), 'root', rootJson.version, DEFAULT_SCHEME, own))
+    series.push(
+      describeSeries(cc, {
+        name: rootSeriesName(config),
+        mode: 'root',
+        current: rootJson.version,
+        scheme: DEFAULT_SCHEME,
+        own: ownFor(config, cc, null),
+      }),
+    )
   }
 
   // --auto fills in the bump for each changed, unflagged, unskipped series.
@@ -1021,13 +1111,26 @@ function main(argv, dir = process.cwd()) {
     if (argv.includes('--changed')) return changedMain(argv, dir, config, out)
     const opts = parseArgs(argv, Object.keys(config.packages || {}))
     json = opts.json
-    const ctx = gather(dir, opts)
+    // `auto` infers the bump over the same commits --changed would use.
+    const inferred = opts.bump === 'auto' ? inferSingle(dir, config, opts.package) : null
+    const ctx = gather(dir, inferred ? { ...opts, bump: inferred.bump } : opts)
+    if (inferred) Object.assign(ctx, { bump: inferred.bump, bumpReason: inferred.bumpReason, allowMajor: opts.allowMajor })
     const plan = buildPlan(ctx)
     const summary = {
       package: ctx.mode === 'package' ? ctx.name : null,
       version: ctx.version,
       tag: ctx.tag,
       baseTag: ctx.baseTag,
+      ...(inferred
+        ? {
+            bump: inferred.bump,
+            bumpReason: {
+              source: 'inferred',
+              commits: inferred.bumpReason.commits,
+              unparsed: inferred.bumpReason.unparsed,
+            },
+          }
+        : {}),
     }
 
     if (!opts.yes) {
@@ -1037,6 +1140,12 @@ function main(argv, dir = process.cwd()) {
       return 0
     }
 
+    if (inferred) {
+      guardMajors([{ name: ctx.series, cut: true, bump: inferred.bump, bumpReason: inferred.bumpReason }], {
+        allowMajor: opts.allowMajor,
+        autoMajor: ctx.release.autoMajor === true,
+      })
+    }
     preflight(dir, ctx, opts)
     const { commit, pushed } = execute(dir, plan, ctx, opts, out)
     if (json) {

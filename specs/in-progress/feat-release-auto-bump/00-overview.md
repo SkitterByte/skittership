@@ -127,7 +127,7 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
 |---|-------|--------|------|
 | 1 | Inference core + config keys | ✅ | [01-inference-core.md](01-inference-core.md) |
 | 2 | `--changed --auto`: plan, JSON, major guard, cut | ✅ | [02-changed-auto.md](02-changed-auto.md) |
-| 3 | Single-series `auto` + docs | ⬜ | [03-single-series-and-docs.md](03-single-series-and-docs.md) |
+| 3 | Single-series `auto` + docs | ✅ | [03-single-series-and-docs.md](03-single-series-and-docs.md) |
 
 ## Open questions
 
@@ -147,3 +147,6 @@ Each phase lives in its own file in this folder. Status: ⬜ not started ·
   say `(0.x: one level down)`. The walk excludes merges (`--no-merges`), so
   `unparsed` catches free-form subjects only. The JSON `bumpReason` is null
   without `--auto`.
+- 2026-12-03 — Phase 3: the series' commit selection was extracted into
+  `changeContext` / `describeSeries` / `ownFor`, which both modes share.
+  `--allow-major` without `auto` refuses in single-series mode too.

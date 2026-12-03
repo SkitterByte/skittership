@@ -620,3 +620,56 @@ test('--auto: an unchanged series is not bumped and not reported as needing one 
   assert.doesNotMatch(r.out, /root .*←/)
   assert.deepStrictEqual(JSON.parse(r.stdout).series.map((s) => s.name), ['pkg'])
 })
+
+// --- single-series auto -------------------------------------------------------
+
+test('release.cjs auto infers the root bump over the same commits --changed uses', () => {
+  const { dir, commit } = repo()
+  commit('packages/pkg/a.js', 'feat!: pkg only — excluded from the root')
+  commit('specs/x.md', 'feat: ignored by changeIgnore')
+  commit('src/b.js', 'feat(core): b')
+  const r = release(dir, ['auto'])
+  assert.strictEqual(r.status, 0, r.out)
+  assert.match(r.out, /release: app +1\.0\.0 → 1\.1\.0/)
+  assert.match(r.out, /bump: +minor ← feat\(core\): b \([0-9a-f]{7}\)$/m)
+})
+
+test('release.cjs <package> auto infers the package bump, and --json carries it', () => {
+  const { dir, commit } = repo()
+  commit('packages/pkg/a.js', 'fix(pkg): a')
+  const r = release(dir, ['pkg', 'auto', '--json'])
+  assert.strictEqual(r.status, 0, r.out)
+  const out = JSON.parse(r.stdout)
+  assert.strictEqual(out.version, '1.0.1')
+  assert.strictEqual(out.bump, 'patch')
+  assert.deepStrictEqual(out.bumpReason, { source: 'inferred', commits: [], unparsed: [] })
+})
+
+test('release.cjs auto refuses when nothing changed: there is nothing to infer', () => {
+  const { dir, commit } = repo()
+  commit('packages/pkg/a.js', 'feat(pkg): a')
+  const r = release(dir, ['auto'])
+  assert.strictEqual(r.status, 1, r.out)
+  assert.match(r.out, /✖ release: nothing changed since v1\.0\.0 — nothing to infer/)
+})
+
+test('release.cjs auto: an inferred major refuses under --yes until --allow-major', () => {
+  const { dir, git, commit } = repo()
+  commit('src/a.js', 'fix!: x')
+  const plan = release(dir, ['auto'])
+  assert.match(plan.out, /note: +inferred major — --yes refuses without --allow-major/)
+  const refused = release(dir, ['auto', '--yes'])
+  assert.strictEqual(refused.status, 1, refused.out)
+  assert.match(refused.out, /inferred major: root ← fix!: x/)
+  assert.deepStrictEqual(tags(git), ['pkg@1.0.0', 'v1.0.0'])
+  const cut = release(dir, ['auto', '--yes', '--allow-major'])
+  assert.strictEqual(cut.status, 0, cut.out)
+  assert.ok(tags(git).includes('v2.0.0'), cut.out)
+})
+
+test('--allow-major without auto refuses', () => {
+  const { dir } = repo()
+  const r = release(dir, ['minor', '--allow-major'])
+  assert.strictEqual(r.status, 1, r.out)
+  assert.match(r.out, /--allow-major needs auto/)
+})

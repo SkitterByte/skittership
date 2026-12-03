@@ -234,6 +234,7 @@ npm run release -- minor                 # the plan: every step, nothing run
 npm run release -- minor --yes           # cut it locally: never pushes
 npm run release -- minor --yes --push    # …and push the branch, then the tag
 npm run release -- api minor --yes       # a monorepo package (needs packages.api.dir)
+npm run release -- auto                  # infer the bump from the commits (see below)
 ```
 
 | Level | Does |
@@ -254,6 +255,32 @@ without `--yes`, and — in the root package — a `postversion` script that may
 push, unless you pass `--allow-postversion`. `--skip-tests` and
 `--skip-hooks` are said in the plan. `--json` prints
 `{package, version, tag, baseTag, commit, pushed}` on stdout.
+
+**Let the commits pick the bump.** Pass `auto` in place of the bump and the
+plan works it out from the series' commits since its last tag:
+
+| The commits since the last tag include | Bump |
+|------|------|
+| a breaking change (`type!:`, or a `BREAKING CHANGE:` footer) | major |
+| a `feat` | minor |
+| anything else | patch |
+
+A `Release-Note:` footer does not raise the bump. A user-facing fix carries
+one and is still a patch. The plan names the commits that decided it
+(`bump:  minor ← feat(tasks): sort-by (a1b2c3d)`). A commit that is not a
+Conventional Commit counts as patch and is listed as `unparsed`, so it is
+never silently promoted or dropped. `--json` adds `bump` and
+`bumpReason: {source, commits, unparsed}`.
+
+- **A major needs saying.** The plan always shows an inferred major, but
+  `--yes` refuses one unless you pass `--allow-major` or set
+  `release.autoMajor: true`. A breaking change ships deliberately, not by
+  inference alone. Writing `major` yourself is never refused.
+- **0.x versions.** Under `release.zeroMajor: "semver"` (the default) a 0.x
+  series moves down one level: a breaking change is minor and a feat is
+  patch. `"strict"` applies the table above unchanged.
+- **Nothing changed.** `auto` refuses when no commit since the last tag
+  touches the series, because there is no bump to infer.
 
 **Your own checks are hooks.** `release.preTag` commands run after the tests,
 with `RELEASE_PACKAGE`, `RELEASE_VERSION`, `RELEASE_TAG` and
@@ -310,6 +337,7 @@ that changed since its own last tag, in one command:
 node scripts/release.cjs --changed --app minor --api patch          # plan
 node scripts/release.cjs --changed --app minor --api patch --yes    # cut both
 node scripts/release.cjs --changed --api patch --skip app --yes     # leave app for later
+node scripts/release.cjs --changed --auto --yes                     # each series' bump from its commits
 ```
 
 A series has changed when a commit since its last tag touches its paths. For
@@ -322,7 +350,11 @@ never the notes. A series with no tag yet counts as changed.
 It refuses, changing nothing, when:
 
 - a changed series has neither a bump nor `--skip`. Every such series is
-  named in one line.
+  named in one line. `--auto` gives each one its inferred bump instead, by the
+  rules [above](#cutting-a-release). An explicit `--<series> <bump>` still
+  wins, `--skip` still skips, and an unchanged series is left alone.
+- `--auto --yes` would cut an inferred major without `--allow-major` or
+  `release.autoMajor`. This is checked before the checks run.
 - a bump names a series that has not changed. `--force` cuts it anyway.
 - a series name is unknown. The known ones are listed.
 - nothing is left to cut.
@@ -334,7 +366,8 @@ does, apart from the checks. If one fails, the cuts before it keep their
 commits and tags, and the error names what was and was not cut. Re-running the
 same command then plans only what is left. `--push` pushes the branch once,
 then each tag on its own. `--json` prints
-`{series: [{name, version, tag, baseTag, commits, commit}], checks, pushed}`.
+`{series: [{name, version, tag, baseTag, commits, bump, bumpReason, commit}], checks, pushed}`,
+where `bumpReason` is `null` without `--auto`.
 
 **Recorded hashes.** A repo sometimes writes commit hashes into its own files
 (`verified: 2716308e` in a docs page). A rebase rewrites those commits and
